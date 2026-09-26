@@ -1,0 +1,21 @@
+.DS_Store
+.build/
+build/
+DerivedData/
+*.xcresult
+*.xcarchive
+*.ipa
+*.dSYM/
+xcuserdata/
+*.xcuserstate
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+*.provisionprofile
+# Impeccable's local decision pages and review captures.
+.impeccable/
+# Keep Ownlight.xcodeproj and its shared scheme for direct Xcode opening.
+# Your signing team and bundle prefix; see Config/Local.xcconfig.example.
+Config/Local.xcconfig

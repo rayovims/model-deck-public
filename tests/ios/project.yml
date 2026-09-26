@@ -1,0 +1,31 @@
+name: OwnlightSafariKeyboard
+options:
+  bundleIdPrefix: dev.ownlight.diagnostic
+  deploymentTarget:
+    iOS: '16.4'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    CODE_SIGNING_ALLOWED: NO
+    GENERATE_INFOPLIST_FILE: YES
+    TARGETED_DEVICE_FAMILY: '1'
+targets:
+  SafariKeyboardTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [SafariKeyboardTests.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.ownlight.diagnostic.SafariKeyboardTests
+schemes:
+  SafariKeyboardTests:
+    build:
+      targets:
+        SafariKeyboardTests: [test]
+    test:
+      config: Debug
+      targets:
+        - name: SafariKeyboardTests
+          parallelizable: false
+      environmentVariables:
+        OWNLIGHT_TEST_URL: 'http://localhost:4311/?view=chat'

@@ -1,0 +1,11 @@
+// Copy to Config/Local.xcconfig and fill in your own values.
+// Your Apple Developer team ID, from developer.apple.com under Membership.
+DEVELOPMENT_TEAM = ABCDE12345
+// A reverse-DNS prefix you control. The app becomes <prefix>.ownlight and the
+// Live Activity extension <prefix>.ownlight.widgets.
+BUNDLE_ID_PREFIX = com.yourname
+// Optional: the name on the Home Screen and throughout the app (default Ownlight).
+// APP_DISPLAY_NAME = My Ownlight
+
+// Existing installations can preserve their bundle identity during an update.
+// APP_BUNDLE_SUFFIX = modeldeck

@@ -1,0 +1,7 @@
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+httpx>=0.28,<1
+cryptography>=46,<49
+PyYAML>=6.0.2,<7
+Jinja2>=3.1.6,<4
+Pillow>=11.3,<13

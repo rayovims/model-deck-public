@@ -1,0 +1,362 @@
+@layer components {
+  .instrument-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    padding: 20px;
+    border-radius: var(--radius-panel);
+    background: var(--panel);
+  }
+  .instrument-panel::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: var(--radius-panel);
+    left: var(--radius-panel);
+    height: 1px;
+    background: var(--highlight);
+    pointer-events: none;
+  }
+  .instrument-rule {
+    flex: none;
+    height: 1px;
+    background: var(--hairline);
+  }
+
+  .rate-figure-value,
+  .tuning-scale-numerals {
+    font-family: var(--font-figure);
+    font-variation-settings: 'wdth' 125;
+    font-weight: 500;
+  }
+
+  .tuning-scale {
+    --dial-height: 39px;
+    --rest-ball-top: 12px;
+    /* The printed pitch of the iOS dial. The scale takes a whole number of
+       ticks and never stretches past them, so one instrument reads the same
+       on a phone and at a desk. */
+    --tick-pitch: 13px;
+    /* Every ceiling divides into 10, 15 or 20 minor intervals. */
+    --scale-intervals: 20;
+    container-type: inline-size;
+    display: grid;
+    row-gap: 2px;
+    /* A definite width, so the dial can sit in a content-sized column beside
+       its own reading: the printed pitch times its ticks. A percentage here
+       would collapse to nothing in such a column. */
+    width: calc(var(--scale-intervals) * var(--tick-pitch) + 1px);
+    max-width: 100%;
+    min-width: 0;
+    font-size: 12px;
+  }
+  .tuning-scale[data-intervals='10'] {
+    --scale-intervals: 10;
+  }
+  .tuning-scale[data-intervals='15'] {
+    --scale-intervals: 15;
+  }
+  .tuning-scale[data-size='hero'] {
+    --dial-height: 49px;
+    --rest-ball-top: 14px;
+    row-gap: 4px;
+    font-size: 14px;
+  }
+  .tuning-scale-dial {
+    position: relative;
+    height: var(--dial-height);
+  }
+  .tuning-scale-ticks {
+    position: absolute;
+    top: 0;
+    left: 0.5px;
+    width: calc(100% - 1px);
+    height: 100%;
+    overflow: visible;
+    shape-rendering: crispEdges;
+    stroke-width: 1;
+  }
+  .tuning-scale-minor {
+    stroke: var(--tick);
+  }
+  .tuning-scale-major {
+    stroke: var(--text);
+  }
+  .tuning-scale-sweep {
+    position: absolute;
+    inset: 0 -6px;
+    overflow: clip;
+    pointer-events: none;
+  }
+  .tuning-scale-needle {
+    position: absolute;
+    inset: 0;
+    transition: transform 350ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .tuning-scale-needle::before,
+  .tuning-scale-needle::after {
+    content: '';
+    position: absolute;
+  }
+  .tuning-scale-needle::before {
+    top: 4px;
+    bottom: 0;
+    left: 5.5px;
+    width: 2px;
+    background: var(--signal);
+  }
+  .tuning-scale-needle::after {
+    top: 0;
+    left: 2.5px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--signal);
+  }
+  .tuning-scale[data-mode='rest'] .tuning-scale-needle::before {
+    top: calc(var(--rest-ball-top) + 7px);
+    background: var(--text-muted);
+  }
+  .tuning-scale[data-mode='rest'] .tuning-scale-needle::after {
+    top: var(--rest-ball-top);
+    box-sizing: border-box;
+    border: 1.5px solid var(--text-muted);
+    background: none;
+  }
+  .tuning-scale-numerals {
+    position: relative;
+    height: 16px;
+    line-height: 16px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .tuning-scale[data-size='hero'] .tuning-scale-numerals {
+    height: 18px;
+    line-height: 18px;
+  }
+  .tuning-scale-numerals > span {
+    position: absolute;
+    top: 0;
+    translate: -50% 0;
+  }
+  .tuning-scale-numerals > [data-edge='start'] {
+    left: 0;
+    translate: none;
+  }
+  .tuning-scale-numerals > [data-edge='end'] {
+    right: 0;
+    translate: none;
+  }
+  @container (max-width: 15.75em) {
+    .tuning-scale-numerals > span:not([data-edge], [data-half]) {
+      visibility: hidden;
+    }
+  }
+  @container (max-width: 20em) {
+    .tuning-scale-numerals[data-long] > span:not([data-edge], [data-half]) {
+      visibility: hidden;
+    }
+  }
+
+  .rate-figure {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 4px;
+    min-width: 0;
+  }
+  .rate-figure-value,
+  .rate-figure-dash {
+    font-size: 15px;
+  }
+  .rate-figure-dash {
+    font-family: var(--font-ui);
+    font-weight: 400;
+    color: var(--text-muted);
+  }
+  .rate-figure-unit {
+    font-size: 14px;
+    color: var(--text-muted);
+  }
+  .rate-figure-estimated {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .rate-figure:is([data-size='panel'], [data-size='hero']) {
+    column-gap: 8px;
+  }
+  .rate-figure:is([data-size='panel'], [data-size='hero']) .rate-figure-unit {
+    font-size: 13px;
+  }
+  .rate-figure[data-size='panel'] :is(.rate-figure-value, .rate-figure-dash) {
+    font-size: 40px;
+    line-height: 1;
+  }
+  .rate-figure[data-size='hero'] :is(.rate-figure-value, .rate-figure-dash) {
+    font-size: 64px;
+    line-height: 1;
+  }
+
+  .state-mark {
+    display: inline-block;
+    flex: none;
+    width: 8px;
+    height: 8px;
+    overflow: visible;
+    fill: none;
+    stroke: var(--text-muted);
+    stroke-width: 1.5;
+  }
+  .state-mark[data-form='live'] {
+    fill: var(--text);
+    stroke: none;
+  }
+  .state-mark[data-form='changing'] circle {
+    stroke-dasharray: 1.87 1.53;
+  }
+
+  .instrument-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    min-width: 0;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .instrument-row-title,
+  .instrument-row-value {
+    min-width: 0;
+    margin: 0;
+  }
+  .instrument-row-title {
+    color: var(--text-muted);
+  }
+  .instrument-row-value {
+    color: var(--text);
+  }
+
+  .model-track {
+    display: grid;
+    row-gap: 4px;
+    min-width: 0;
+  }
+  .model-track-line {
+    position: relative;
+    height: 16px;
+  }
+  .model-track-stops {
+    position: absolute;
+    top: 0;
+    left: 1.25px;
+    width: calc(100% - 2.5px);
+    height: 100%;
+    overflow: visible;
+    shape-rendering: crispEdges;
+    stroke: var(--tick);
+    stroke-width: 1;
+  }
+  .model-track-fill {
+    position: absolute;
+    top: 6px;
+    left: 1.25px;
+    width: calc(100% - 2.5px);
+    height: 4px;
+    background: var(--text);
+    transform-origin: left center;
+    transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .model-track-sweep {
+    position: absolute;
+    inset: 0;
+    overflow: clip;
+    pointer-events: none;
+  }
+  .model-track-mark {
+    position: absolute;
+    inset: 0;
+    transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .model-track-mark svg {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 2.5px;
+    height: 16px;
+    overflow: visible;
+    fill: var(--text);
+    stroke: var(--text);
+    stroke-width: 2;
+    stroke-dasharray: 2.5 1.5;
+  }
+  .model-track-mark rect {
+    stroke: none;
+  }
+  .model-track[data-mark='signal'] .model-track-mark svg {
+    fill: var(--signal);
+  }
+  .model-track-labels {
+    position: relative;
+    height: 16px;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .model-track-labels > span {
+    position: absolute;
+    top: 0;
+  }
+  .model-track-labels > [data-stop='0'] {
+    left: 0;
+  }
+  .model-track-labels > [data-stop='1'] {
+    left: calc(1.25px + (100% - 2.5px) / 3);
+    translate: -50% 0;
+  }
+  .model-track-labels > [data-stop='2'] {
+    left: calc(1.25px + (100% - 2.5px) * 2 / 3);
+    translate: -50% 0;
+  }
+  .model-track-labels > [data-stop='3'] {
+    right: 0;
+  }
+  .model-track-labels > [data-current] {
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .brand-mark {
+    display: block;
+    flex: none;
+    width: 28px;
+    height: 28px;
+  }
+  .brand-mark-body {
+    fill: var(--text);
+  }
+  .brand-mark-signal {
+    fill: var(--signal);
+  }
+  .brand-mark-tick {
+    fill: var(--tick);
+  }
+
+  @media (max-width: 800px),
+    (hover: none) and (pointer: coarse) and (max-height: 600px) {
+    .instrument-panel {
+      padding: 16px;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tuning-scale-needle,
+    .model-track-fill,
+    .model-track-mark {
+      transition: none;
+    }
+  }
+}

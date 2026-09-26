@@ -1,0 +1,65 @@
+@layer components {
+  .auth-page {
+    min-height: 100svh;
+    display: grid;
+    place-items: center;
+    padding: 40px 16px;
+  }
+  .auth-panel {
+    width: 100%;
+    max-width: 400px;
+    font-size: 16px;
+  }
+  .auth-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 40px;
+    font-size: 20px;
+    font-weight: 600;
+  }
+  .auth-brand svg {
+    width: 28px;
+    height: 28px;
+  }
+  .auth-intro {
+    color: var(--text-muted);
+    margin: 12px 0 28px;
+  }
+  .auth-actions,
+  .auth-form,
+  .auth-sent {
+    display: grid;
+    gap: 12px;
+  }
+  .auth-panel .button {
+    min-height: 44px;
+  }
+  .auth-panel [data-slot='input'] {
+    width: 100%;
+    min-height: 48px;
+    font-size: 16px;
+  }
+  .auth-divider {
+    color: var(--text-muted);
+    font-size: 14px;
+    border-top: 1px solid var(--hairline);
+    padding-top: 20px;
+    margin: 24px 0 16px;
+  }
+  .auth-notice {
+    border-left: 2px solid var(--signal);
+    padding: 12px 16px;
+    margin-bottom: 20px;
+    background: var(--panel);
+    overflow-wrap: anywhere;
+  }
+  .auth-notice .button {
+    margin-top: 12px;
+  }
+  .auth-panel .helper {
+    font-size: 14px;
+    margin-top: 4px;
+    color: var(--text-muted);
+  }
+}

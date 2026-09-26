@@ -1,0 +1,9 @@
+// Shared by every target. Put your own team and bundle prefix in
+// Config/Local.xcconfig (ignored by git); see Local.xcconfig.example.
+BUNDLE_ID_PREFIX = com.example
+APP_BUNDLE_SUFFIX = ownlight
+// The name on the Home Screen and throughout the app.
+APP_DISPLAY_NAME = Ownlight
+DEVELOPMENT_TEAM =
+
+#include? "Local.xcconfig"

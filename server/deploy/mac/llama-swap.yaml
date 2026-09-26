@@ -1,0 +1,4 @@
+# Ownlight writes one profile file per model into ~/ownlight/profiles; nothing is hand-edited here.
+healthCheckTimeout: 1800
+logLevel: info
+models: {}

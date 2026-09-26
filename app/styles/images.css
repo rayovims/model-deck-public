@@ -1,0 +1,114 @@
+@layer components {
+  .images-page {
+    padding: 28px var(--gutter);
+    overflow: auto;
+    height: 100%;
+  }
+  .images-heading {
+    margin-bottom: 24px;
+  }
+  .images-page h1 {
+    font-size: 28px;
+    font-weight: 700;
+  }
+  .images-page h2 {
+    font-size: 17px;
+    font-weight: 600;
+  }
+  .images-page h3 {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .images-page p {
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .images-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: 32px;
+  }
+  .images-layout > * {
+    min-width: 0;
+  }
+  .images-form {
+    display: grid;
+    gap: 12px;
+    max-width: none;
+  }
+  .images-options {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .images-options label {
+    display: grid;
+    gap: 8px;
+  }
+  .images-history {
+    margin-top: 32px;
+  }
+  .image-job,
+  .image-instance {
+    padding: 20px 0;
+    border-bottom: 1px solid var(--hairline);
+    display: grid;
+    gap: 10px;
+  }
+  .images-instances > p {
+    margin: 12px 0;
+  }
+  .image-instance > p:has(.state-mark),
+  .image-job > p:has(.state-mark) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .images-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .image-results {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 12px;
+  }
+  .image-results img {
+    width: 100%;
+    height: auto;
+    border-radius: 12px;
+  }
+  @media (min-width: 1600px) {
+    .images-creative-workspace {
+      display: grid;
+      grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
+      gap: 32px;
+      align-items: start;
+    }
+    .images-history {
+      margin-top: 0;
+      min-width: 0;
+      border-left: 1px solid var(--hairline);
+      padding-left: 28px;
+    }
+  }
+  @media (max-width: 1100px) {
+    .images-layout {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 800px) {
+    .images-page {
+      padding: 20px 16px;
+      height: auto;
+    }
+  }
+}
+
+.image-results video {
+  width: 100%;
+  max-height: 520px;
+  border-radius: 12px;
+  background: var(--hole);
+}

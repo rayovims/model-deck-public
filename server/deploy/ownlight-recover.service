@@ -1,0 +1,12 @@
+[Unit]
+Description=Ownlight model restore after a power loss
+After=ownlight-server.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/src/ownlight/server
+EnvironmentFile=%h/.config/ownlight/server.env
+Environment=OWNLIGHT_CONFIG=%h/.config/ownlight/config.json
+ExecStart=%h/src/ownlight/server/.venv/bin/python -m ownlight_server.recover
+UMask=0077
+NoNewPrivileges=true

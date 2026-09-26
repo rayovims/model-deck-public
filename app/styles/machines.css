@@ -1,0 +1,557 @@
+@layer components {
+  /* At the desk Machines holds its height: the fleet reads as one row of
+     instruments and the chosen machine's panel scrolls inside. */
+  .view[data-view='machines'] {
+    overflow: hidden;
+  }
+  .machines-page {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 20px;
+    max-width: none;
+    min-height: 0;
+    padding: 28px 32px 24px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .machines-heading {
+    flex: none;
+    align-items: center;
+    margin: 0;
+  }
+  .machines-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 16px;
+    min-width: 0;
+  }
+  .machines-title h1 {
+    margin: 0;
+  }
+  .machines-title p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 14px;
+  }
+  .machines-page > .empty-state {
+    flex: none;
+  }
+  .fleet-tabs {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 20px;
+    min-height: 0;
+  }
+  .fleet-tiles {
+    display: grid;
+    flex: none;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    align-items: stretch;
+    gap: 12px;
+    width: auto;
+    min-height: 0;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+  }
+  .fleet-tile {
+    display: grid;
+    flex: none;
+    justify-content: stretch;
+    gap: 12px;
+    min-width: 0;
+    min-height: 0;
+    padding: 16px 18px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-group);
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    white-space: normal;
+    box-shadow: inset 0 1px 0 var(--highlight);
+    cursor: pointer;
+  }
+  .fleet-tile:hover {
+    border-color: var(--tick);
+    color: var(--text);
+  }
+  .fleet-tile[data-active] {
+    border-color: var(--tick);
+    background: var(--raised);
+    color: var(--text);
+  }
+  .fleet-tile[data-active] .fleet-tile-name {
+    color: var(--signal);
+  }
+  .fleet-tile:focus-visible {
+    outline-offset: -2px;
+  }
+  .fleet-tile-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .fleet-tile-name {
+    min-width: 0;
+    overflow: hidden;
+    font-size: 15px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fleet-tile-kind {
+    margin-left: auto;
+    color: var(--text-muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .fleet-tile-figure {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 6px;
+  }
+  .fleet-tile-figure > .figure {
+    font-size: 28px;
+    line-height: 1;
+  }
+  .fleet-tile-figure > span:not(.figure) {
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-tile-foot {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-tile-activity {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .fleet-tile-studio {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fleet-detail {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+    min-height: 0;
+    border-radius: var(--radius-panel);
+    background: var(--panel);
+    box-shadow: inset 0 1px 0 var(--highlight);
+    font-size: 15px;
+  }
+  .fleet-detail:focus-visible {
+    outline-offset: -2px;
+  }
+  .fleet-detail-main,
+  .fleet-detail-side {
+    display: grid;
+    align-content: start;
+    min-width: 0;
+    min-height: 0;
+    padding: 20px 24px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .fleet-detail-main {
+    gap: 18px;
+    border-right: 1px solid var(--hairline);
+  }
+  .fleet-detail-side {
+    gap: 20px;
+  }
+  .fleet-machine-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 10px 20px;
+  }
+  .fleet-machine-ident {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .fleet-machine-name {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 2px;
+    font-size: 20px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .fleet-machine-about {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-memory {
+    display: grid;
+    justify-items: end;
+    align-content: start;
+    gap: 6px;
+    text-align: right;
+  }
+  .fleet-memory-free {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 15px;
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .fleet-memory-figure {
+    color: var(--text);
+    font-size: 40px;
+    line-height: 1;
+  }
+  .fleet-memory-of {
+    max-width: 18rem;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-power[data-lead] {
+    justify-self: end;
+  }
+  p.fleet-power {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-detail-main > .error-text {
+    max-width: 60ch;
+  }
+  .fleet-facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 32px;
+    padding-top: 18px;
+    border-top: 1px solid var(--hairline);
+  }
+  .fleet-facts > .instrument-row {
+    padding-block: 8px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .fleet-fact-memory,
+  .fleet-fact-disk {
+    grid-column: 1 / -1;
+  }
+  .fleet-offline {
+    max-width: 60ch;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 14px;
+  }
+  .fleet-offline[data-warning] {
+    color: var(--warn);
+  }
+  .fleet-power-note {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    max-width: 60ch;
+    margin: 0;
+    color: var(--text-2);
+    font-size: 13px;
+  }
+  .fleet-power-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+  .fleet-power-row > p:not(.fleet-power) {
+    flex: 1 1 24rem;
+    max-width: 52ch;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  .fleet-models,
+  .fleet-downloads,
+  .fleet-studio,
+  .fleet-requests {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  .fleet-subhead-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .fleet-subhead-row .button-link {
+    height: auto;
+    font-size: 13px;
+  }
+  .fleet-subhead {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .fleet-model-list,
+  .fleet-transfers {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .fleet-model-list > li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 16px;
+    padding: 10px 0;
+  }
+  .fleet-model-list > li + li,
+  .fleet-transfers > li + li {
+    border-top: 1px solid var(--hairline);
+  }
+  .fleet-model-list .button-ghost {
+    margin-right: -12px;
+  }
+  .fleet-model {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .fleet-model-name {
+    font-size: 15px;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .fleet-model-list > li[data-stage='disk'] .fleet-model-name {
+    color: var(--text-2);
+    font-weight: 400;
+  }
+  .fleet-model-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-model-stage {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .fleet-more {
+    max-width: 44ch;
+    margin: 0;
+    padding: 10px 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-transfers > li {
+    display: grid;
+    gap: 8px;
+    padding: 10px 0;
+  }
+  .fleet-transfer-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    font-size: 14px;
+  }
+  .fleet-transfer-title strong {
+    min-width: 0;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  .fleet-transfer-bytes {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .fleet-studio-hold {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    max-width: 60ch;
+    margin: 0;
+    color: var(--text-2);
+    font-size: 13px;
+  }
+  .fleet-studio-lines {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--text-2);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .fleet-request-rows {
+    display: grid;
+  }
+  .fleet-request-rows > .instrument-row {
+    padding-block: 8px;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .add-machine-dialog {
+    --dialog-width: 640px;
+    gap: 20px;
+    padding: 24px;
+  }
+  .fleet-add-steps {
+    display: grid;
+    gap: 8px;
+    max-width: 68ch;
+    margin: 0;
+    padding-left: 20px;
+    color: var(--text-2);
+    font-size: 14px;
+    line-height: 1.5;
+    list-style: decimal;
+  }
+  .fleet-add-steps li::marker {
+    color: var(--text-faint);
+  }
+  .fleet-add-form {
+    display: grid;
+    align-content: start;
+    gap: 16px;
+    min-width: 0;
+    padding-top: 20px;
+    border-top: 1px solid var(--hairline);
+  }
+  .fleet-add-form .field {
+    gap: 6px;
+    color: var(--text-muted);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .fleet-add-form :is(.helper, .error-text) {
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.45;
+  }
+  .registry-entry {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .registry-entry pre {
+    width: 100%;
+    margin: 0;
+    padding: 12px 14px;
+    overflow-x: auto;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-control);
+    background: var(--hole);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  /* A narrower window stacks the panel's two columns and lets the page
+     scroll instead of each column. */
+  @media (max-width: 1199px) {
+    .fleet-tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .fleet-tabs,
+    .fleet-detail {
+      flex: none;
+    }
+    .fleet-detail {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .fleet-detail-main,
+    .fleet-detail-side {
+      overflow: visible;
+    }
+    .fleet-detail-main {
+      border-right: 0;
+      border-bottom: 1px solid var(--hairline);
+    }
+  }
+  @media (max-width: 800px),
+    (hover: none) and (pointer: coarse) and (max-height: 600px) {
+    .view[data-view='machines'] {
+      overflow-y: auto;
+    }
+    .machines-page {
+      flex: none;
+      padding: 20px 16px 24px;
+      overflow: visible;
+    }
+    .fleet-tabs,
+    .fleet-detail {
+      flex: none;
+    }
+    .fleet-tiles {
+      gap: 8px;
+    }
+    .fleet-tile {
+      gap: 10px;
+      padding: 14px;
+    }
+    .fleet-tile-figure > .figure {
+      font-size: 24px;
+    }
+    .fleet-detail-main,
+    .fleet-detail-side {
+      padding: 16px;
+      overflow: visible;
+    }
+    .fleet-machine-head {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .fleet-memory {
+      justify-items: start;
+      text-align: left;
+    }
+    .fleet-memory-of {
+      max-width: none;
+    }
+    .fleet-power[data-lead] {
+      justify-self: start;
+    }
+    .fleet-facts {
+      gap: 0 20px;
+    }
+    .fleet-model-list > li {
+      min-height: 60px;
+    }
+    .add-machine-dialog {
+      padding: 20px 16px max(20px, env(safe-area-inset-bottom));
+      gap: 16px;
+    }
+  }
+  @media (max-width: 480px) {
+    .fleet-tile-kind {
+      display: none;
+    }
+  }
+}

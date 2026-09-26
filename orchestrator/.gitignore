@@ -1,0 +1,9 @@
+__pycache__/
+.venv/
+.pytest_cache/
+service.env
+config.json
+state/
+sessions/
+workspaces/
+projects/

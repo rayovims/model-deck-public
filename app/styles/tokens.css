@@ -1,0 +1,133 @@
+/*! Ownlight: neutral black and white, signal blue, full-width desktop workspaces. */
+
+:root {
+  color-scheme: dark;
+
+  /* Shared Ownlight palette; native equivalents live in DeckTheme. */
+  --canvas: #0a0a0a;
+  --panel: #171717;
+  --raised: #252525;
+  --hole: #000000;
+  --hairline: #343434;
+  --tick: #707070;
+  --text: #f5f5f5;
+  --text-2: #d4d4d4;
+  --text-muted: #a3a3a3;
+  --text-faint: #858585;
+  --signal: #78a9ff;
+  --signal-edge: #5689df;
+  --on-signal: #000000;
+  --ready: #a9ceb4;
+  --warn: #dfc17a;
+  --error: #f39898;
+  --highlight: rgb(255 255 255 / 0.04);
+  --scrim: rgb(0 0 0 / 0.55);
+  --dialog-shadow: 0 16px 40px rgb(0 0 0 / 0.4);
+
+  --radius-panel: 14px;
+  --radius-group: 12px;
+  --radius-control: 8px;
+  --radius-pill: 999px;
+
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-40: 40px;
+  --space-56: 56px;
+  --gutter: 28px;
+
+  --font-ui: 'Mona Sans', -apple-system, system-ui, sans-serif;
+  --font-figure: var(--font-ui);
+  --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-enter: 200ms;
+  --motion-exit: 150ms;
+  --motion-track: 250ms;
+  --motion-needle: 350ms;
+  --motion-scale-from: 0.98;
+  --motion-slide: 12px;
+
+  /* Names shadcn primitives read directly. */
+  --popover: var(--panel);
+  --color-popover: var(--panel);
+  --secondary: var(--raised);
+  --muted-foreground: var(--text-muted);
+  --sidebar-border: var(--hairline);
+  --sidebar-accent: var(--raised);
+}
+
+@media (max-width: 800px),
+  (hover: none) and (pointer: coarse) and (max-height: 600px) {
+  :root {
+    --gutter: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-scale-from: 1;
+    --motion-slide: 0px;
+  }
+}
+
+@theme inline {
+  --color-background: var(--canvas);
+  --color-foreground: var(--text);
+  --color-card: var(--panel);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--panel);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--signal);
+  --color-primary-foreground: var(--on-signal);
+  --color-secondary: var(--raised);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--raised);
+  --color-muted-foreground: var(--text-muted);
+  --color-accent: var(--raised);
+  --color-accent-foreground: var(--text);
+  --color-destructive: var(--error);
+  --color-border: var(--hairline);
+  --color-input: var(--hairline);
+  --color-ring: var(--signal);
+  --color-sidebar: var(--canvas);
+  --color-sidebar-foreground: var(--text);
+  --color-sidebar-primary: var(--signal);
+  --color-sidebar-primary-foreground: var(--on-signal);
+  --color-sidebar-accent: var(--raised);
+  --color-sidebar-accent-foreground: var(--text);
+  --color-sidebar-border: var(--hairline);
+  --color-sidebar-ring: var(--signal);
+
+  --color-canvas: var(--canvas);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-hole: var(--hole);
+  --color-hairline: var(--hairline);
+  --color-tick: var(--tick);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-muted: var(--text-muted);
+  --color-text-faint: var(--text-faint);
+  --color-signal: var(--signal);
+  --color-signal-edge: var(--signal-edge);
+  --color-on-signal: var(--on-signal);
+  --color-ready: var(--ready);
+  --color-warn: var(--warn);
+  --color-error: var(--error);
+
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: var(--radius-control);
+  --radius-xl: var(--radius-group);
+  --radius-2xl: var(--radius-panel);
+  --radius-3xl: var(--radius-panel);
+  --radius-4xl: var(--radius-pill);
+
+  --font-sans: var(--font-ui);
+  --font-heading: var(--font-ui);
+}
