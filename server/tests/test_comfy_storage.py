@@ -2,6 +2,9 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+
+import support  # noqa: F401  (the run's process guard: tests/support.py)
+
 spec = importlib.util.spec_from_file_location('comfy_storage', Path(__file__).parents[1] / 'helpers/deck_comfy_storage.py')
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)

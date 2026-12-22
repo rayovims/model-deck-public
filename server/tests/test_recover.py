@@ -3,22 +3,27 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 from pathlib import Path
+
+import support  # noqa: F401  (the run's process guard: tests/support.py)
+from model_deck_server.store import Store
 
 SERVER = Path(__file__).resolve().parents[1]
 KEY = 'deck-key-0123456789abcdef'
 
 
 class FakeServer:
-    """Serves /bridge/ownlight/state from self.deck and records POSTs."""
+    """Serves /bridge/model-deck/state from self.deck and records POSTs."""
 
     def __init__(self):
         self.deck = {}
         self.posts = []
         self.load_status = 202
+        self.refused = {}
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -38,9 +43,11 @@ class FakeServer:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
-                path = self.path.removeprefix('/bridge/ownlight/')
+                path = self.path.removeprefix('/bridge/model-deck/')
                 fake.posts.append((path, body))
                 if path == 'models/load':
+                    if body['model'] in fake.refused:
+                        return self.reply(409, {'error': {'message': fake.refused[body['model']]}})
                     if fake.load_status == 409:
                         return self.reply(409, {'error': {'message': 'A request is running on Spark 1.'}})
                     return self.reply(fake.load_status, {'id': 'op', 'status': 'running'})
@@ -87,16 +94,16 @@ class RecoverTests(unittest.TestCase):
     def serving(self, spark='qwen', pc='pc-qwen', m3_online=True, pc_online=True, extra=()):
         models = [model('qwen', 'head'), model('glm', 'head'), model('pc-qwen', 'dual-5090'), *extra]
         for m in models:
-            if m['id'] in (spark, pc): m['status'] = 'loaded'
+            if m['id'] in (spark, pc): m['status'] = 'ready'  # llama-swap's word, passed through
         self.fake.deck = {
             'machines': [machine('head'), machine('worker'), machine('m3-ultra', m3_online),
                          machine('dual-5090', pc_online, {**PC_POWER, 'state': 'awake' if pc_online else 'asleep'})],
             'models': models, 'lanes': [dict(l) for l in LANES], 'operations': [], 'loading': None, 'locked': False}
 
     def run_once(self):
-        out = subprocess.run([sys.executable, '-m', 'ownlight_server.recover', '--config', str(self.dir / 'config.json'),
+        out = subprocess.run([sys.executable, '-m', 'model_deck_server.recover', '--config', str(self.dir / 'config.json'),
                               '--boot-id', str(self.dir / 'boot_id')], capture_output=True, text=True, timeout=30, cwd=SERVER,
-                             env={'OWNLIGHT_API_KEY': KEY, 'HOME': str(self.dir)})
+                             env={'MODEL_DECK_API_KEY': KEY, 'HOME': str(self.dir)})
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertNotIn(KEY, out.stdout + out.stderr)
         return out.stdout
@@ -171,6 +178,25 @@ class RecoverTests(unittest.TestCase):
         self.assertIn('waiting to load qwen on head: A request is running on Spark 1.', out)
         self.assertEqual(self.saved()['restore']['head']['attempts'], {})
 
+    def test_a_model_listed_unavailable_waits_and_the_next_lane_is_restored(self):
+        self.power_cut()
+        self.serving(spark=None, pc=None)
+        reason = "DS4 is not installed on Head, so this model can't start there. Install it, or choose another model."
+        self.fake.deck['models'][0].update(available=False, unavailableReason=reason)
+        out = self.run_once()
+        self.assertIn(f'waiting to load qwen on head: {reason}', out)
+        self.assertEqual(self.loads(), ['pc-qwen'])
+        self.assertIn('qwen', self.saved()['restore']['head']['models'])
+
+    def test_a_refused_load_on_one_lane_does_not_hold_the_next(self):
+        self.power_cut()
+        self.serving(spark=None, pc=None)
+        self.fake.refused['qwen'] = "Head is on, but its model runtime is not answering, so its models can't load until it does."
+        out = self.run_once()
+        self.assertIn("waiting to load qwen on head: Head is on, but its model runtime is not answering", out)
+        self.assertEqual(self.loads(), ['qwen', 'pc-qwen'])
+        self.assertEqual(self.saved()['restore']['head']['attempts'], {})
+
     def test_three_failed_loads_give_up_on_that_model(self):
         self.power_cut()
         self.fake.load_status = 500
@@ -186,6 +212,72 @@ class RecoverTests(unittest.TestCase):
         self.assertIn('head is serving a model loaded since the boot; its restore is cancelled', out)
         self.assertNotIn('qwen', self.loads())
 
+    def test_a_model_the_owner_unloads_after_the_boot_is_not_loaded_again(self):
+        guard = Store(self.dir / 'state' / 'guard.sqlite')
+        guard.execute('INSERT INTO audit(at,action,subject,detail) VALUES(?,?,?,?)', (int(time.time()) - 86400, 'deck.control-completed', 'qwen', 'unload'))
+        self.power_cut()
+        self.run_once()
+        self.assertEqual(self.loads(), ['qwen'])  # An unload from before the boot is no choice about this one.
+        guard.audit('deck.control-completed', 'qwen', 'unload')  # It came back, and the owner unloaded it.
+        out = self.run_once()
+        self.assertEqual(self.loads(), ['qwen'])
+        self.assertIn('qwen was unloaded by the owner after the boot; skipped', out)
+        self.assertNotIn('head', self.saved()['restore'])
+
+    def test_unloading_a_model_to_make_room_is_the_owners_choice_too(self):
+        self.power_cut()
+        self.run_once()
+        Store(self.dir / 'state' / 'guard.sqlite').audit('deck.resident-unloaded-by-choice', detail='qwen for glm')
+        self.run_once()
+        self.assertEqual(self.loads(), ['qwen'])
+
+    def test_a_model_only_the_running_list_shows_is_restored_on_its_machine(self):
+        self.serving()
+        self.fake.deck['runningModels'] = [{'model': 'mac-model', 'machine': 'm3-ultra', 'state': 'ready'},
+                                           {'model': 'mac-starting', 'machine': 'm3-ultra', 'state': 'starting'}]
+        self.run_once()
+        self.assertEqual(self.saved()['lanes']['m3-ultra'], {'online': True, 'models': ['mac-model']})
+        self.boot('boot-2')
+        self.serving(spark=None, pc=None, extra=[model('mac-model', 'm3-ultra')])
+        self.fake.deck['lanes'][0]['held'] = True
+        out = self.run_once()
+        self.assertIn('mac-model on m3-ultra', out)
+        self.assertEqual(self.loads(), ['mac-model'])
+
+    def test_a_running_model_the_catalog_no_longer_offers_is_reported_not_loaded(self):
+        self.serving(spark=None, pc=None)
+        self.fake.deck['runningModels'] = [{'model': 'unprofiled', 'machine': 'm3-ultra', 'state': 'ready'}]
+        self.run_once()
+        self.boot('boot-2')
+        self.serving(spark=None, pc=None)
+        self.run_once()
+        self.assertEqual(self.loads(), [])
+        self.assertEqual(self.report()['skipped'], [{'lane': 'm3-ultra', 'model': 'unprofiled', 'reason': 'unprofiled is no longer offered on m3-ultra'}])
+
+    def report(self):
+        return json.loads(Store(self.dir / 'state' / 'guard.sqlite').setting('deck.recovery', 'null'))
+
+    def test_what_recovery_decided_is_kept_where_the_owner_can_read_it(self):
+        self.power_cut()
+        self.fake.load_status = 500
+        for _ in range(4): self.run_once()
+        report = self.report()
+        self.assertEqual(report['skipped'], [{'lane': 'head', 'model': 'qwen', 'reason': 'qwen failed to load 3 times on head'}])
+        self.assertEqual((report['queued'], report['restored'], report['gaveUp'], report['gaveUpAt']), ({'dual-5090': ['pc-qwen']}, {}, [], None))
+        saved = self.saved(); saved['bootAt'] -= 7 * 3600  # The PC never woke.
+        (self.dir / 'state' / 'fleet-recover.json').write_text(json.dumps(saved))
+        self.run_once()
+        report = self.report()
+        self.assertEqual((report['queued'], report['gaveUp']), ({}, ['dual-5090']))
+        self.assertGreater(report['gaveUpAt'], report['bootAt'])
+
+    def test_a_restored_lane_is_reported(self):
+        self.power_cut()
+        self.run_once()
+        self.serving(spark='qwen', pc=None, pc_online=False)
+        self.run_once()
+        self.assertEqual((self.report()['restored'], self.report()['queued']), ({'head': ['qwen']}, {'dual-5090': ['pc-qwen']}))
+
     def test_a_recovery_lock_or_a_running_operation_holds_every_load(self):
         self.power_cut()
         self.fake.deck['locked'] = True
@@ -195,12 +287,27 @@ class RecoverTests(unittest.TestCase):
         self.run_once()
         self.assertEqual(self.loads(), [])
 
+    def test_one_locked_machine_holds_only_its_own_lane(self):
+        self.power_cut()
+        self.serving(spark=None, pc=None)
+        self.fake.deck.update(locked=True, lockReason='Spark 1 is recovering.')
+        self.fake.deck['lanes'][0].update(held=True, quarantined=True, operation='recovery')
+        self.run_once()
+        self.assertEqual(self.loads(), ['pc-qwen'])
+
     def test_without_the_api_key_nothing_is_asked(self):
-        out = subprocess.run([sys.executable, '-m', 'ownlight_server.recover', '--config', str(self.dir / 'config.json')],
+        out = subprocess.run([sys.executable, '-m', 'model_deck_server.recover', '--config', str(self.dir / 'config.json')],
                              capture_output=True, text=True, timeout=30, cwd=SERVER, env={'HOME': str(self.dir)})
         self.assertNotEqual(out.returncode, 0)
-        self.assertIn('OWNLIGHT_API_KEY', out.stderr)
+        self.assertIn('MODEL_DECK_API_KEY', out.stderr)
         self.assertEqual(self.fake.posts, [])
+
+    def test_an_older_server_saying_loaded_is_read_the_same(self):
+        self.serving()
+        for m in self.fake.deck['models']:
+            if m['status'] == 'ready': m['status'] = 'loaded'
+        self.run_once()
+        self.assertEqual(self.saved()['lanes']['head'], {'online': True, 'models': ['qwen']})
 
     def test_an_unreachable_server_changes_nothing(self):
         self.serving()

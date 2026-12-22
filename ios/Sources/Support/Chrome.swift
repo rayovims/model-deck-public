@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Glass
 
-/// The chrome's ground: the system's Liquid Glass under the warm tint from iOS 26,
+/// The chrome's ground: the system's Liquid Glass under the slate tint from iOS 26,
 /// and before it the system blur under that tint with a hairline and a light falling
 /// on the top-left edge. Only the floating controls and the composer wear it.
 struct GlassSurface<S: InsettableShape>: ViewModifier {
@@ -83,16 +83,19 @@ extension ButtonStyle where Self == RaisedCircleButtonStyle {
 
 // MARK: - Screen chrome
 
-/// The hamburger that opens the menu sheet, at the leading edge of every screen.
+/// The hamburger that opens the menu sheet, at the leading edge of every screen. In a
+/// split the menu is the list pane itself, so a list goes back to it.
 struct MenuButton: View {
     @Environment(DeckStore.self) private var store
+    @Environment(\.deckPane) private var pane
     var body: some View {
-        Button { store.menuPresented = true } label: {
-            Label("Menu", systemImage: "line.3.horizontal")
+        Button { if pane == .list { store.selectedTab = .chat } else { store.menuPresented = true } } label: {
+            Label("Menu", systemImage: pane == .list ? "chevron.backward" : "line.3.horizontal")
         }
         .buttonStyle(.deckGlass)
         .accessibilityLabel("Menu")
-        .accessibilityHint("Opens your conversations and the other screens")
+        .accessibilityHint(pane == .list ? "Goes back to your conversations and the other screens"
+                                         : "Opens your conversations and the other screens")
         .accessibilityIdentifier("open-menu")
     }
 }
@@ -110,35 +113,13 @@ struct ScreenTitlePill: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let content = HStack(alignment: .center, spacing: 8) {
-            if live {
-                BreathingMark().padding(.trailing, -2)
-            } else if let mark {
-                StateMark(mark).padding(.trailing, -2)
-            }
-            Text(title).font(.deck(.callout, .semibold)).foregroundStyle(DeckTheme.text)
-                .lineLimit(1)
-                .layoutPriority(1)
-            // Under the accessibility sizes, or when two actions leave too little room,
-            // the pill keeps its name whole and drops the detail, which is still read
-            // out and shown on the screen itself.
-            if let detail, !typeSize.isAccessibilitySize {
-                ViewThatFits(in: .horizontal) {
-                    Text(detail).font(.deck(.subheadline)).foregroundStyle(DeckTheme.muted)
-                        .lineLimit(1)
-                    Color.clear.frame(width: 0, height: 0)
-                }
-            }
-            if chevron {
-                Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DeckTheme.muted).accessibilityHidden(true)
-            }
+        // Under the accessibility sizes, or when two actions leave too little room, the
+        // pill keeps its name whole and drops the detail, which is still read out and
+        // shown on the screen itself.
+        let content = ViewThatFits(in: .horizontal) {
+            if let detail, !typeSize.isAccessibilitySize { capsule(detail: detail) }
+            capsule(detail: nil)
         }
-        .padding(.horizontal, chevron ? 16 : 18)
-        .frame(minHeight: 44)
-        .glass(Capsule())
-        .contentShape(Capsule())
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         let spoken = [title, detail].compactMap { $0 }.joined(separator: ", ")
         if let action {
             // The button is the element, so VoiceOver reads it as one with its full name.
@@ -154,6 +135,32 @@ struct ScreenTitlePill: View {
                 .accessibilityIdentifier(identifier)
         }
     }
+
+    private func capsule(detail: String?) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            if live {
+                BreathingMark().padding(.trailing, -2)
+            } else if let mark {
+                StateMark(mark).padding(.trailing, -2)
+            }
+            Text(title).font(.deck(.callout, .semibold)).foregroundStyle(DeckTheme.text)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if let detail {
+                Text(detail).font(.deck(.subheadline)).foregroundStyle(DeckTheme.muted)
+                    .lineLimit(1)
+            }
+            if chevron {
+                Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DeckTheme.muted).accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, chevron ? 16 : 18)
+        .frame(minHeight: 44)
+        .glass(Capsule())
+        .contentShape(Capsule())
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
 }
 
 /// Dims while pressed and keeps its colours when disabled, for controls whose look
@@ -167,7 +174,17 @@ struct PressDimStyle: ButtonStyle {
 /// The floating row at the top of a screen: the menu at the leading edge, the
 /// title pill between, and up to two actions at the trailing edge. `below` holds
 /// anything the chrome carries under that row, such as the chat's instrument strip.
+///
+/// The closed Duo keeps a band at its side for the clock and camera. The buttons stand
+/// in it, under the status area, where the system puts its own, and the row keeps the title.
 struct ScreenChrome<Trailing: View, Below: View>: View {
+    /// Where the system's Back control sits in the band, and the pitch of the items under
+    /// it. The open screen's status area is shorter than the cover's.
+    private var railTop: CGFloat { pane == .detail ? 120 : 174 }
+    private static var railPitch: CGFloat { 60 }
+
+    @Environment(\.deckPane) private var pane
+    @Environment(\.deckRail) private var rail
     let title: ScreenTitlePill
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var below: Below
@@ -180,14 +197,18 @@ struct ScreenChrome<Trailing: View, Below: View>: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                MenuButton()
-                Spacer(minLength: 4)
-                title.layoutPriority(1)
-                Spacer(minLength: 4)
-                HStack(spacing: 8) { trailing }
+            if rail > 0 {
+                title.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    if pane != .detail { MenuButton() }
+                    Spacer(minLength: pane == .detail ? 0 : 4)
+                    title.layoutPriority(1)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 8) { trailing }
+                }
+                .frame(minHeight: 44)
             }
-            .frame(minHeight: 44)
             below
         }
         .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 12)
@@ -207,6 +228,19 @@ struct ScreenChrome<Trailing: View, Below: View>: View {
             .padding(.bottom, -28)
             .ignoresSafeArea(edges: .top)
             .allowsHitTesting(false)
+        }
+        .overlay(alignment: .topTrailing) {
+            if rail > 0 {
+                VStack(spacing: Self.railPitch - 44) {
+                    if pane != .detail { MenuButton() }
+                    trailing
+                }
+                .frame(width: rail)
+                .fixedSize()
+                .offset(x: rail)
+                .padding(.top, railTop)
+                .ignoresSafeArea(edges: .top)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen-chrome")

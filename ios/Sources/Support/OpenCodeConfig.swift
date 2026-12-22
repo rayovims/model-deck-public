@@ -1,6 +1,6 @@
 import Foundation
 
-/// Mirrors the web client's OpenCode export (ownlight/lib/model-settings.ts) so
+/// Mirrors the web client's OpenCode export (model-deck/lib/model-settings.ts) so
 /// both clients hand OpenCode the same provider, limits, sampling defaults and
 /// reasoning variants for a model.
 enum OpenCodeConfig {
@@ -48,9 +48,9 @@ enum OpenCodeConfig {
         if !variants.isEmpty { profile["variants"] = .object(variants) }
         return .object([
             "$schema": .string("https://opencode.ai/config.json"),
-            "model": .string("ownlight/" + model.id),
-            "small_model": .string("ownlight/" + model.id),
-            "provider": .object(["ownlight": .object([
+            "model": .string("model-deck/" + model.id),
+            "small_model": .string("model-deck/" + model.id),
+            "provider": .object(["model-deck": .object([
                 "npm": .string("@ai-sdk/openai-compatible"),
                 "name": .string("\(Brand.name) LAN"),
                 "options": .object(["baseURL": .string(baseURL)]),
@@ -66,7 +66,7 @@ enum OpenCodeConfig {
     /// The model's own entry, to paste inside an existing provider's `models`
     /// object: the object's braces and one level of indentation removed.
     static func modelEntry(baseURL: String, model: DeckModel) -> String {
-        guard let models = configuration(baseURL: baseURL, model: model).object?["provider"]?.object?["ownlight"]?.object?["models"] else { return "" }
+        guard let models = configuration(baseURL: baseURL, model: model).object?["provider"]?.object?["model-deck"]?.object?["models"] else { return "" }
         let lines = pretty(models).components(separatedBy: "\n")
         return lines.dropFirst().dropLast().map { String($0.dropFirst(2)) }.joined(separator: "\n")
     }

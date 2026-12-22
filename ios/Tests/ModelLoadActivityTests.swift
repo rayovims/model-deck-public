@@ -1,5 +1,5 @@
 import XCTest
-@testable import Ownlight
+@testable import ModelDeck
 
 final class ModelLoadActivityTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 2_000)

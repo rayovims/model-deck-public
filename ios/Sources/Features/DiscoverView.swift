@@ -14,12 +14,12 @@ struct DiscoverView: View {
     @State private var searchSequence = 0
     @State private var searchTask: Task<Void, Never>?
     @State private var showDownloads = false
-    @State private var path: [String] = []
+    @Environment(\.deckPane) private var pane
     @State private var routed = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: store.path(\.repository, in: pane)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     searchField
@@ -27,7 +27,7 @@ struct DiscoverView: View {
                     resultsSection
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 4)
+                .padding(.top, 16)
                 .padding(.bottom, 40)
                 .frame(maxWidth: 760, alignment: .leading)
                 .frame(maxWidth: .infinity)
@@ -39,16 +39,12 @@ struct DiscoverView: View {
                 // Clearing the field goes back to the popular models.
                 if text.isEmpty && !resultsQuery.isEmpty { runSearch() }
             }
-            .navigationDestination(for: String.self) { repoID in
-                HubRepositoryView(repositoryID: repoID) {
-                    path = []
-                    showDownloads = true
-                }
-            }
+            .navigationDestination(for: String.self) { RepositoryDestination(id: $0) }
+            .onChange(of: store.downloadStarted) { _, _ in showDownloads = true }
+            .onChange(of: results.first?.id) { _, first in store.open.foundRepository = first }
             .sheet(isPresented: $showDownloads) { DownloadsView() }
             .task(id: store.api.map { ObjectIdentifier($0) }) {
                 searchTask?.cancel()
-                path = []
                 results = []
                 resultsQuery = ""
                 hasSearched = false
@@ -67,7 +63,7 @@ struct DiscoverView: View {
         let arguments = ProcessInfo.processInfo.arguments
         guard !routed, store.isConnected, arguments.contains("--demo") else { return }
         routed = true
-        if let index = arguments.firstIndex(of: "--repository"), index + 1 < arguments.count { path = [arguments[index + 1]] }
+        if let index = arguments.firstIndex(of: "--repository"), index + 1 < arguments.count { store.open.repository = [arguments[index + 1]] }
         if arguments.contains("--downloads") { showDownloads = true }
         #endif
     }
@@ -247,12 +243,13 @@ struct DiscoverView: View {
                 ScreenSection(resultsQuery.isEmpty ? "Popular models" : "Search results", detail: resultsDetail)
                 DeckGroup {
                     ForEach(Array(results.enumerated()), id: \.element.id) { index, model in
-                        NavigationLink(value: model.id) {
+                        Button { store.open.repository = [model.id] } label: {
                             HubResultRow(model: model,
                                          formats: model.formats.map { formatWords($0, fleet: store.fleet) }.joined(separator: " and "),
                                          divider: index < results.count - 1)
                         }
                         .buttonStyle(.deckPressedRow)
+                        .openedRow(pane == .list && store.shownRepository == model.id)
                         .accessibilityIdentifier("hub-result-\(model.id)")
                     }
                 }
@@ -343,6 +340,17 @@ private struct HubResultRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(model.id), \(facts)")
+    }
+}
+
+struct RepositoryDestination: View {
+    @Environment(DeckStore.self) private var store
+    let id: String
+    var body: some View {
+        HubRepositoryView(repositoryID: id) {
+            store.open.repository = []
+            store.downloadStarted += 1
+        }
     }
 }
 

@@ -176,9 +176,11 @@ export function Busy({ label = 'Loading' }: { label?: string }) {
 export function CopyButton({
   value,
   label = 'Copy',
+  disabled = false,
 }: {
   value: string;
   label?: string;
+  disabled?: boolean;
 }) {
   const [copied, setCopied] = useState(false),
     [failed, setFailed] = useState(false);
@@ -196,6 +198,7 @@ export function CopyButton({
         }
       }}
       aria-label={label}
+      disabled={disabled}
     >
       {copied ? <Check size={15} /> : <Copy size={15} />}{' '}
       {copied ? 'Copied' : failed ? 'Select text to copy' : label}

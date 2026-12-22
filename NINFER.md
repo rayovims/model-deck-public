@@ -5,7 +5,9 @@ measurements and LAN Chat Completions gateway as the other runtimes. Discover
 accepts native `.ninfer` files and verifies their pinned Hugging Face revision
 and digest. A file gets a profile only when the catalog’s `ninferArtifacts`
 lists its SHA-256 with its file name, display name, draft decoder (`none` for
-MTP only) and reasoning efforts. The official v3 artifacts (Qwen3.6-27B and
+MTP only) and reasoning efforts. The templates take only `low`, `medium` and
+`xhigh` (the default); a client asking for another level, such as Claude
+Code's default `high`, gets the nearest of those. The official v3 artifacts (Qwen3.6-27B and
 Qwen3.8-27B in groupwise and NVFP4 formats, and Qwen3.6-35B-A3B) are the ones
 this integration was written against; a different artifact needs its own
 compatibility review before it is listed.
@@ -28,7 +30,7 @@ eight active requests and holds more in its bounded pending queue.
 
 Automatic function calling and still-image chat are supported. Forced tools,
 strict schemas, constrained JSON and embeddings are unsupported upstream. The
-upstream runtime also has video, Responses and Anthropic APIs; Ownlight
+upstream runtime also has video, Responses and Anthropic APIs; Model Deck
 exposes its Chat Completions gateway, not those additional endpoints. Do not
 open a direct backend port to reach them.
 
@@ -41,7 +43,7 @@ group. Do not run a separate NInfer service that starts with WSL: it would load
 a model outside the server’s admission. Installation steps are in
 [AGENT-SETUP.md](AGENT-SETUP.md), section 6.3.
 
-The server side is `server/ownlight_server/ninfer.py`. No machine credentials
+The server side is `server/model_deck_server/ninfer.py`. No machine credentials
 or binary or model files belong in this repository. `node tests/ninfer.mjs`
 checks runtime controls, exact saved settings, errors and reconnects on
 desktop Chrome and phone WebKit with fixtures.

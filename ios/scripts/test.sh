@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 # All UI tests opt into the in-process fixture backend. No live machines are used.
 # Override with a dedicated simulator UDID, for example:
 # DESTINATION='platform=iOS Simulator,id=YOUR-UDID' bash scripts/test.sh --ui-only
-derived_data="${OWNLIGHT_DERIVED_DATA:-$PWD/.build/DerivedData}"
+derived_data="${MODEL_DECK_DERIVED_DATA:-$PWD/.build/DerivedData}"
 mode="${1:---all}"
 case "$mode" in
   --all|--unit-only|--ui-only) ;;
@@ -26,17 +26,17 @@ destination="platform=iOS Simulator,id=$simulator_id"
 if command -v xcodegen >/dev/null 2>&1; then
   xcodegen generate
 fi
-common=(-project Ownlight.xcodeproj -scheme Ownlight -destination "$destination"
+common=(-project ModelDeck.xcodeproj -scheme ModelDeck -destination "$destination"
   -derivedDataPath "$derived_data" -parallel-testing-enabled NO)
 
 # Separate the hosted unit suite and UI runner to avoid simulator launch contention.
 if [[ "$mode" != "--ui-only" ]]; then
-  xcodebuild test "${common[@]}" -only-testing:OwnlightTests
+  xcodebuild test "${common[@]}" -only-testing:ModelDeckTests
 fi
 if [[ "$mode" != "--unit-only" ]]; then
   # The real native Photos picker needs a selectable image on a fresh simulator.
   # This imports only the project's original icon, never personal Photos data.
   xcrun simctl bootstatus "$simulator_id" -b
   ./scripts/seed-photos.sh "$simulator_id"
-  xcodebuild test "${common[@]}" -only-testing:OwnlightUITests
+  xcodebuild test "${common[@]}" -only-testing:ModelDeckUITests
 fi

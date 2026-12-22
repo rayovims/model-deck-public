@@ -1,6 +1,6 @@
-# Ownlight
+# Model Deck
 
-Ownlight runs local language models across a small fleet of machines you own
+Model Deck runs local language models across a small fleet of machines you own
 and gives one person, the owner, a single place to manage them. It downloads
 models from Hugging Face onto a chosen machine, turns them into llama.cpp,
 vLLM, MLX or NInfer runtime profiles, loads and unloads them within each
@@ -8,22 +8,45 @@ machine’s memory, chats with any loaded model, and measures every request as i
 runs: prompt progress, generation rate, context use and queueing. The same
 models are served to OpenCode and other OpenAI-compatible clients on the LAN.
 
-It was built for a fleet of two DGX Sparks used singly and as a pair, a Mac
-Studio M3 Ultra and a Windows PC with two RTX 5090s. A fleet of one DGX Spark
-also works.
+![The Machines page with sample data: two DGX Sparks and a Mac Studio, their free memory, load and temperature](docs/screenshots/machines.png)
 
-The web client shows **Ownlight** by default. `OWNLIGHT_NAME` can customize a
-private deployment's display name. This repository includes all four components,
-with installation instructions in [AGENT-SETUP.md](AGENT-SETUP.md).
-See [BRAND.md](BRAND.md) for the shared identity.
+## Will it run on my hardware?
 
-![Ownlight Library on a desktop, using fixture data](docs/screenshots/desktop-library.png)
+| You have | Works? |
+| --- | --- |
+| A DGX Spark, or two | Yes. This is what it was built on. |
+| A Linux PC with an NVIDIA card | Yes, but newer and less tested. Models are sized by the card's memory. |
+| A Mac or a Windows PC, plus one of the above | Yes. They join as extra machines. |
+| Only a Mac, or only a Windows PC | No. The server needs Linux. Use Ollama or LM Studio. |
+
+## Install
+
+Give your coding agent this prompt on the Linux machine:
+
+> Install Model Deck on this machine by following
+> https://github.com/rayovims/model-deck-public/blob/main/AGENT-SETUP.md. Start
+> with this one machine, and ask me the questions in section 1 first.
+
+Or follow [AGENT-SETUP.md](AGENT-SETUP.md) yourself. Section 4 is the whole server
+on one machine; the rest adds machines, apps and remote access.
+
+## Use it with Ownlight
+
+[Ownlight](https://ownlight.ai) is a separate, closed-source desktop app for
+running coding agents. In Ownlight, open Local, Connect, Model Deck and enter
+`http://<your Linux machine>:9292`. Then set the fleet head in Local, Machines to
+load and unload models from the app. Section 9 of the guide has both steps and a
+check for each. Model Deck does not need Ownlight: any OpenAI-compatible client,
+Claude Code, Codex and OpenCode can use the same address.
+
+The address on port 9292 has no password. Keep it on your own network and never
+forward it to the internet.
 
 ## The pieces
 
 ```
- web client (this repo, Cloudflare Worker) ─┐
- iPhone app (ios/) ───────────────┴─ HTTPS ─> head: owner API /bridge/ownlight/* (one bearer key)
+ web client (this folder, Docker) ─┐
+ iPhone app (ios/) ────────────────┴─ HTTPS ─> head: owner API /bridge/model-deck/* (one bearer key)
  OpenCode and other LAN clients ───────────── HTTP ──> head: OpenAI-compatible LAN gateway (no key)
 
  head (Linux, systemd): server/
@@ -40,28 +63,15 @@ See [BRAND.md](BRAND.md) for the shared identity.
   admission: each machine is a lane, the Spark pair is one lane, and one load
   runs at a time across the fleet. See [server/README.md](server/README.md).
 - The web client, in this repository’s root, is a vinext (Next-style) app
-  deployed as a Cloudflare Worker. Its server proxy checks the owner’s identity,
+  that runs in one container. Its server proxy checks the owner’s identity,
   the request origin, method, path and size before calling the owner API; the
   bridge key never reaches the browser. See [HOSTING.md](HOSTING.md) and
   [AUTH.md](AUTH.md).
-- The iPhone app in `ios/` is a SwiftUI project that calls the owner API
+- `ios/` is the iPhone app, a SwiftUI project that calls the owner API
   directly over HTTPS with the same key.
 - `orchestrator/` is an optional service for Tasks: assistant conversations
   and bounded coding tasks run by Hermes agents. See
   [ORCHESTRATION.md](ORCHESTRATION.md).
-
-## Quick start
-
-- [Install on your hardware](AGENT-SETUP.md)
-- [Host the web client](HOSTING.md)
-- [Build the native app](ios/README.md)
-- [Upgrade an existing installation](MIGRATING.md)
-- [Release verification](VERIFICATION.md)
-
-[AGENT-SETUP.md](AGENT-SETUP.md) is the install procedure, written so an AI
-coding agent can follow it on your hardware with you: what to decide first,
-the server on the head, each kind of machine, the catalog, the clients,
-remote access, and a verification checklist.
 
 ## What it does
 
@@ -173,6 +183,12 @@ for 72 hours, and never include HTTP headers; common credential fields are
 redacted. Settings, Delete all session data removes every session and preview
 and leaves saved chats.
 
+Chats are never logged. A chat request appears in the request log and the
+inspector only from the server’s memory, until two minutes after it finishes,
+and never counts toward session totals. Chat messages, settings and titles are
+encrypted, and deleting a chat overwrites its row in the state file and empties
+the write-ahead log, so nothing of it stays on the server’s disk.
+
 Connect an app, OpenCode produces a model entry or a whole configuration for
 the selected model, with its context and output budgets, sampling defaults and
 variants. No credentials are included.
@@ -189,7 +205,7 @@ reservations. Start, Stop and Unload ComfyUI models use the configured service
 controls. Aggregate storage readings distinguish models, inputs, outputs and
 Studio output folders, including when an instance is stopped.
 
-Comfy Studio stays in its own web app. Its Ownlight adapter routes submissions
+Comfy Studio stays in its own web app. Its Model Deck adapter routes submissions
 and instance controls through fleet admission, while Deck reads each ComfyUI
 queue and memory. The old embedded Duet Studio screen is no longer offered;
 existing Studio bookmarks open Create. See [setup and limitations](server/COMFY.md).
@@ -208,8 +224,8 @@ Web client (Node 22.13 or newer):
 
 ```sh
 npm ci
-cp .dev.vars.example .dev.vars   # OWNLIGHT_LOCAL_OWNER=1 for a loopback preview
-npm run dev -- --hostname localhost --port 4310
+cp .env.example .env   # MODEL_DECK_LOCAL_OWNER=1 for a loopback preview
+npm run dev -- --host localhost --port 4310
 npm test
 npm run typecheck
 npm run lint
@@ -250,4 +266,5 @@ tests use local fixtures and temporary files.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)
+for the fonts, components and text that come from other projects.

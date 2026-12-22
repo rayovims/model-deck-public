@@ -8,14 +8,14 @@ const {
 
 void test('Studio routes only configured submissions and controls through Deck', async () => {
   const bridge = createBridge({
-    url: 'http://deck.invalid/bridge/ownlight',
+    url: 'http://deck.invalid/bridge/model-deck',
     key: 'fixture-only',
     backends: new Map([
       [
         'gpu',
         {
           id: 'gpu',
-          ownlightInstance: 'fixture-gpu',
+          modelDeckInstance: 'fixture-gpu',
           comfyUrl: 'http://gpu.invalid:8188',
         },
       ],
@@ -28,7 +28,7 @@ void test('Studio routes only configured submissions and controls through Deck',
   });
   assert.equal(
     routed.url,
-    'http://deck.invalid/bridge/ownlight/images/instances/fixture-gpu/submit',
+    'http://deck.invalid/bridge/model-deck/images/instances/fixture-gpu/submit',
   );
   assert.equal(routed.options.headers.Authorization, 'Bearer fixture-only');
   assert.equal(routed.options.redirect, 'manual');
@@ -55,7 +55,7 @@ void test('Configured Studio integration fails closed without credentials', () =
         'gpu',
         {
           id: 'gpu',
-          ownlightInstance: 'fixture-gpu',
+          modelDeckInstance: 'fixture-gpu',
           comfyUrl: 'http://gpu.invalid',
         },
       ],
@@ -73,7 +73,7 @@ void test('Studio reports admission refusal without retrying', async () => {
     {
       url: 'http://deck.invalid',
       key: 'fixture-only',
-      backends: new Map([['gpu', { ownlightInstance: 'fixture-gpu' }]]),
+      backends: new Map([['gpu', { modelDeckInstance: 'fixture-gpu' }]]),
     },
     async () => {
       calls++;

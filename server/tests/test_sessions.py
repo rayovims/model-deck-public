@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 import support
-from ownlight_server.state import DeckStore, Trace
+from model_deck_server.state import DeckStore, Trace
 import test_deck as fixture
 
 
@@ -44,16 +44,17 @@ class SessionTests(unittest.TestCase):
     def test_tool_rounds_usage_replacements_and_unmeasured_rounds(self):
         t = Trace(self.db, 'a' * 24, 'model', 'personal')
         t.begin('/v1/chat/completions', {}, 'llama.cpp')
-        for count in (5, 10, 10):
-            t.event({'usage': {'completion_tokens': count, 'prompt_tokens': 30}, 'timings': {'predicted_per_second': 10, 'prompt_per_second': 100}})
+        for count, ms in ((5, 400), (10, 900), (10, 900)):
+            t.event({'usage': {'completion_tokens': count, 'prompt_tokens': 3000}, 'timings': {'predicted_n': count, 'predicted_ms': ms, 'prompt_n': 3000, 'prompt_ms': 3000}})
         t.begin('/v1/chat/completions', {}, 'llama.cpp')
-        t.event({'usage': {'completion_tokens': 20, 'prompt_tokens': 40}, 'timings': {'predicted_per_second': 20, 'prompt_per_second': 200}})
+        t.event({'usage': {'completion_tokens': 20, 'prompt_tokens': 4000}, 'timings': {'predicted_n': 20, 'predicted_ms': 950, 'prompt_n': 4000, 'prompt_ms': 2000}})
         t.finish('completed')
         session = self.db.sessions()['sessions'][0]
         self.assertEqual(session['outputTokens'], 30)
-        self.assertEqual(session['inputTokens'], 70)
-        self.assertEqual(session['averageDecodeTps'], 15)
-        self.assertEqual(session['averagePromptTps'], 150)
+        self.assertEqual(session['inputTokens'], 7000)
+        # Tokens over time: 9 + 19 tokens after the first in 0.9 + 0.95 s, 3000 + 4000 prompt tokens in 3 + 2 s.
+        self.assertAlmostEqual(session['averageDecodeTps'], 28 / 1.85)
+        self.assertAlmostEqual(session['averagePromptTps'], 1400)
         self.assertEqual(session['missingOutputCounts'], 0)
         t2 = Trace(self.db, 'b' * 24, 'model', 'personal')
         t2.begin('/v1/chat/completions', {}, 'vllm')
@@ -63,8 +64,25 @@ class SessionTests(unittest.TestCase):
         t2.finish('completed')
         session = self.db.sessions()['sessions'][0]
         self.assertEqual(session['outputTokens'], 37)
-        self.assertEqual(session['averageDecodeTps'], 15)
+        self.assertAlmostEqual(session['averageDecodeTps'], 28 / 1.85)
         self.assertEqual(session['missingOutputCounts'], 1)
+
+    def test_the_average_rate_is_tokens_over_time_not_a_mean_of_replies(self):
+        long = Trace(self.db, 'a' * 24, 'model', 'personal')
+        long.begin('/v1/chat/completions', {'stream': True}, 'llama.cpp')
+        long.event({'usage': {'completion_tokens': 1001}, 'timings': {'predicted_n': 1001, 'predicted_ms': 33_333.3}})
+        long.finish('completed')
+        short = Trace(self.db, 'b' * 24, 'model', 'personal')
+        short.begin('/v1/chat/completions', {'stream': True}, 'llama.cpp')
+        short.event({'usage': {'completion_tokens': 13}, 'timings': {'predicted_n': 13, 'predicted_ms': 40}})
+        short.finish('completed')
+        # A row an earlier server recorded for a lumped tool call (board #455) counts by its tokens, not as one vote.
+        with self.db.connect() as db:
+            row = dict(id='c' * 24, sessionId=self.db.current_session(), startedAt=1, completedAt=2, status='completed',
+                       completionTokens=183, decodeTps=2_848_370.6)
+            db.execute('INSERT INTO requests VALUES(?,?,?)', (row['id'], json.dumps(row), 2))
+        session = self.db.sessions()['sessions'][0]
+        self.assertAlmostEqual(session['averageDecodeTps'], (1000 + 12 + 182) / (33.3333 + 0.04 + 182 / 2_848_370.6), places=3)
 
     def test_more_than_500_records_survive_pruning_and_page_without_gaps(self):
         session = self.db.current_session()
@@ -105,7 +123,7 @@ class SessionApiTests(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = fixture.DeckGuardTests.asyncTearDown
 
     async def test_scoped_sessions_and_clear_do_not_restore_inflight_or_delete_chats(self):
-        base = '/bridge/ownlight/'
+        base = '/bridge/model-deck/'
         self.deck.db.put('chats', 'saved', {'id': 'saved'})
         self.deck.trace_start('a'*24, 'model', 'personal', False)
         t = self.deck.traces['a'*24]

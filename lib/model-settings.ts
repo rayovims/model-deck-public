@@ -45,10 +45,10 @@ export function openCodeConfig(baseURL: string, model: Model, app: string) {
   }
   return {
     $schema: 'https://opencode.ai/config.json',
-    model: 'ownlight/' + model.id,
-    small_model: 'ownlight/' + model.id,
+    model: 'model-deck/' + model.id,
+    small_model: 'model-deck/' + model.id,
     provider: {
-      ownlight: {
+      'model-deck': {
         npm: '@ai-sdk/openai-compatible',
         name: app + ' LAN',
         options: { baseURL },

@@ -10,11 +10,11 @@ from unittest.mock import AsyncMock
 import httpx
 import support
 from support import s, PC
-from ownlight_server.comfy_models import LTX_NODES, catalog, ltx_graph
-from ownlight_server.comfy import Comfy, checkpoint_graph, parameters, settings
-from ownlight_server.config import ConfigError
-from ownlight_server.store import Conflict
-from ownlight_server.studio import StudioError
+from model_deck_server.comfy_models import LTX_NODES, catalog, ltx_graph
+from model_deck_server.comfy import Comfy, checkpoint_graph, parameters, settings
+from model_deck_server.config import ConfigError
+from model_deck_server.store import Conflict
+from model_deck_server.studio import StudioError
 
 
 class ComfyTests(unittest.IsolatedAsyncioTestCase):
@@ -37,6 +37,10 @@ class ComfyTests(unittest.IsolatedAsyncioTestCase):
         if self.offline:
             raise httpx.ConnectError("fixture offline")
         path = request.url.path
+        if path == "/running":
+            return httpx.Response(200, json={"running": []})
+        if path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
         if path == "/system_stats":
             return httpx.Response(200, json={"system": {"comfyui_version": "fixture"}, "devices": [{"name": "Fixture GPU", "type": "cuda", "vram_free": 12, "torch_vram_total": 8}]})
         if path == "/queue":
@@ -186,13 +190,13 @@ class ComfyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_auth_and_route_allowlist(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url="http://fixture:9410") as api:
-            response = await api.get("/bridge/ownlight/images")
+            response = await api.get("/bridge/model-deck/images")
             self.assertEqual(response.status_code, 401)
             self.assertFalse(self.sent)
             api.headers["Authorization"] = "Bearer " + support.API_KEY
-            self.assertEqual((await api.get("/bridge/ownlight/images")).status_code, 200)
-            self.assertEqual((await api.get("/bridge/ownlight/images/instances/fixture-comfy/prompt")).status_code, 404)
-            bad = await api.post("/bridge/ownlight/images/jobs", json=self.body(instance=[]))
+            self.assertEqual((await api.get("/bridge/model-deck/images")).status_code, 200)
+            self.assertEqual((await api.get("/bridge/model-deck/images/instances/fixture-comfy/prompt")).status_code, 404)
+            bad = await api.post("/bridge/model-deck/images/jobs", json=self.body(instance=[]))
             self.assertEqual(bad.status_code, 409)
 
     async def test_service_does_not_lock_other_lanes(self):
@@ -272,7 +276,7 @@ class ComfyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(graph["5"]["inputs"]["length"], 49)
         self.assertEqual(graph["19"]["inputs"]["codec"], "h264")
         job = self.comfy.jobs()[0]
-        self.history[job["promptId"]] = {"status": {"completed": True}, "outputs": {"19": {"images": [{"filename": "fixture.mp4", "type": "output", "subfolder": "Ownlight/video"}]}}}
+        self.history[job["promptId"]] = {"status": {"completed": True}, "outputs": {"19": {"images": [{"filename": "fixture.mp4", "type": "output", "subfolder": "ModelDeck/video"}]}}}
         done = self.comfy.public_job(await self.comfy.update(job))
         self.assertEqual(done["images"], [])
         self.assertEqual(done["media"][0]["kind"], "video")
@@ -311,12 +315,12 @@ class ComfyTests(unittest.IsolatedAsyncioTestCase):
         seen = []
         def upload(request):
             seen.append(request)
-            filename = re.search(rb'filename="(Ownlight-input-[a-f0-9]+.png)"', request.content)[1].decode()
+            filename = re.search(rb'filename="(ModelDeck-input-[a-f0-9]+.png)"', request.content)[1].decode()
             return httpx.Response(200, json={"name": filename, "type": "input", "subfolder": ""})
         await self.client.aclose()
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(upload)); s.RT.http = self.client
         name = await self.comfy.upload(self.instance, image)
-        self.assertRegex(name, r"^Ownlight-input-[a-f0-9]{32}\.png$")
+        self.assertRegex(name, r"^ModelDeck-input-[a-f0-9]{32}\.png$")
         self.assertEqual(seen[0].url.path, "/upload/image")
         graph = ltx_graph(parameters(self.body()), {"checkpoint": "fixture-ltx2", "textEncoder": "fixture-gemma"}, name)
         self.assertEqual(graph["20"]["inputs"]["image"], name)

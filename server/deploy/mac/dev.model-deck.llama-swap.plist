@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.model-deck.llama-swap</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/owner/llama-swap/llama-swap</string>
+    <string>-config</string><string>/Users/owner/llama-swap/config.yaml</string>
+    <string>-config-dir</string><string>/Users/owner/model-deck/profiles</string>
+    <string>-listen</string><string>0.0.0.0:9293</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/owner</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>/Users/owner/model-deck/llama-swap.log</string>
+  <key>StandardErrorPath</key><string>/Users/owner/model-deck/llama-swap.log</string>
+</dict></plist>

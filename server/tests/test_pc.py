@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import support
 import deck_pc
-from ownlight_server import power as deck_power
-from ownlight_server.capabilities import artifact_capabilities
+from model_deck_server import power as deck_power
+from model_deck_server.capabilities import artifact_capabilities
 
 ARTIFACT = 'a' * 24
 TEMPLATE = '{% if tools %}{{ tools }}{% endif %}{% if enable_thinking %}<think>{% endif %}{{ reasoning_effort }}'
@@ -48,7 +48,7 @@ def gguf_folder(root, context=262144):
     (folder / SHARDS[0]).write_bytes(header)
     for name in SHARDS[1:] + ['mmproj-F16.gguf']:
         (folder / name).write_bytes(b'\xff' * 128)
-    (folder / '.ownlight.json').write_text('{}')
+    (folder / '.model-deck.json').write_text('{}')
     return folder, header
 
 
@@ -98,6 +98,11 @@ class PcHelperTests(unittest.TestCase):
         self.assertEqual((value['gpuMemoryTotalGiB'], value['gpuMemoryUsedGiB'], value['systemMemoryTotalGiB'], value['systemMemoryAvailableGiB']), (63.6, 9.8, 64.0, 50.0))
         self.assertEqual((value['gpuUtilization'], value['temperature'], value['powerWatts'], value['disk']), (52.0, 50.0, 60.9, {'total': 2 * 10**12, 'free': 10**12}))
         self.assertNotIn('powerWatts', deck_pc.reading((1, 1), deck_pc.parse_gpus("0, X, 1024, 0, [N/A], [N/A], [N/A]\n"), {}))
+
+    def test_linux_memory_comes_from_meminfo_in_bytes(self):
+        meminfo = 'MemTotal:       63401128 kB\nMemFree:         8897504 kB\nMemAvailable:   60169280 kB\n'
+        self.assertEqual(deck_pc.linux_memory(meminfo), (63401128 * 1024, 60169280 * 1024))
+        with self.assertRaises(OSError): deck_pc.linux_memory('MemTotal: 1 kB\n')
 
     def test_profile_writes_validate_and_keep_the_previous_file_on_rejection(self):
         ident = 'deck-' + 'a' * 16

@@ -14,7 +14,7 @@ def fail(message):
 if len(sys.argv) != 2:
     fail("supply --ensure-dedicated or one Xcode iOS Simulator destination")
 
-dedicated_name = "Ownlight iOS Tests"
+dedicated_name = "Model Deck Tests"
 ensure_dedicated = sys.argv[1] == "--ensure-dedicated"
 destination = f"platform=iOS Simulator,name={dedicated_name},OS=latest" if ensure_dedicated else sys.argv[1]
 options = {}
@@ -29,7 +29,7 @@ if options.get("platform") != "iOS Simulator":
 if set(options) - {"platform", "id", "name", "OS"}:
     fail("supported destination fields are platform, id, name, and OS")
 if not ("id" in options or "name" in options):
-    fail("specify a simulator id or name, or omit DESTINATION to use the dedicated Ownlight iOS Tests simulator")
+    fail("specify a simulator id or name, or omit DESTINATION to use the dedicated Model Deck Tests simulator")
 
 try:
     inventory = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "--json"], text=True))

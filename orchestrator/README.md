@@ -1,17 +1,17 @@
-# Ownlight task orchestrator
+# Model Deck task orchestrator
 
 See [the product and architecture guide](../ORCHESTRATION.md) for behavior and
-current limits. The browser uses the owner-only Ownlight API; this service
+current limits. The browser uses the owner-only Model Deck API; this service
 listens only on the head's loopback interface and is reached through the
-Ownlight server.
+Model Deck server.
 
 ## Runtime layout
 
 ```text
-~/ownlight/
+~/model-deck/
   config.json
   service.env                 # mode 0600, ignored, never commit
-  service/ownlight_orchestrator/
+  service/model_deck_orchestrator/
   service-venv/
   hermes-src/                  # independent pinned source, not ~/.hermes
   hermes-venv/                 # independent Python 3.11 environment
@@ -27,23 +27,23 @@ Ownlight server.
 The installed Hermes revision is
 `fbf04ae079b7cfc14a96903bcfffeb02fc52813d`. Archive that revision from the
 existing installation into a separate `hermes-src`, retaining its upstream
-license, and write that commit to `hermes-src/.ownlight-revision`. Create an
+license, and write that commit to `hermes-src/.model-deck-revision`. Create an
 independent Python 3.11 environment for its pinned dependencies; do not point
 the orchestrator at a mutable personal gateway environment. The adapter currently uses
 the Python API in `run_agent.AIAgent` and explicitly verifies its tool set.
 Upgrades need an adapter smoke test before changing the pin.
 
 Create a Python 3.12 service environment and install `requirements.lock`.
-Copy `ownlight_orchestrator` into `~/ownlight/service`. The service's `config.json`
+Copy `model_deck_orchestrator` into `~/model-deck/service`. The service's `config.json`
 uses these fields (replace paths and model IDs with your installation):
 
 ```json
 {
-  "hermesSource": "/home/USER/ownlight/hermes-src",
-  "hermesPython": "/home/USER/ownlight/hermes-venv/bin/python",
+  "hermesSource": "/home/USER/model-deck/hermes-src",
+  "hermesPython": "/home/USER/model-deck/hermes-venv/bin/python",
   "inferenceUrl": "http://127.0.0.1:9292/v1",
   "guardUrl": "http://127.0.0.1:9410",
-  "productName": "Ownlight",
+  "productName": "Model Deck",
   "listen": { "host": "127.0.0.1", "port": 9460 },
   "hostCommandsEnabled": false,
   "hostMachine": "YOUR_MACHINE_ID",
@@ -57,9 +57,9 @@ uses these fields (replace paths and model IDs with your installation):
 }
 ```
 
-`guardUrl` is the Ownlight server's owner API, its `server.api` address in
+`guardUrl` is the Model Deck server's owner API, its `server.api` address in
 the server's `config.json`; the name predates the server. `productName` is the
-name task messages and agent instructions use, `Ownlight` when omitted.
+name task messages and agent instructions use, `Model Deck` when omitted.
 `listen` is where this service accepts the server's requests, `127.0.0.1` port
 9460 when omitted. Keep it on loopback.
 
@@ -92,13 +92,13 @@ can start Docker containers. The controller uses the Docker daemon; coding comma
 receive its socket or host environment. Custom dependency images should be
 prepared by the owner and pinned by digest before use.
 
-In the ignored `service.env`, set `OWNLIGHT_ROOT` to the absolute orchestrator
-directory and `OWNLIGHT_API_KEY` to the Ownlight server's `OWNLIGHT_API_KEY`.
-The service refuses a `OWNLIGHT_ROOT` containing a comma, double quote or line
+In the ignored `service.env`, set `MODEL_DECK_ROOT` to the absolute orchestrator
+directory and `MODEL_DECK_API_KEY` to the Model Deck server's `MODEL_DECK_API_KEY`.
+The service refuses a `MODEL_DECK_ROOT` containing a comma, double quote or line
 break, because Docker's bind-mount syntax cannot carry them. Do not copy any
-personal Hermes credentials. Install `deploy/ownlight-orchestrator.service` as a
+personal Hermes credentials. Install `deploy/model-deck-orchestrator.service` as a
 user systemd unit, reload user units and enable it. It starts after
-`ownlight-server.service` and listens on `listen` (127.0.0.1:9460 by
+`model-deck-server.service` and listens on `listen` (127.0.0.1:9460 by
 default). Installing this unit does not modify or restart
 `hermes-gateway.service`.
 
@@ -108,7 +108,7 @@ Controller commands run with a minimal environment whose `PATH` is
 `/opt/homebrew/bin` or `/snap/bin`, set `PATH` in `service.env` so the service
 can find them.
 
-The Ownlight server (`../server`) is the bridge this service calls at
+The Model Deck server (`../server`) is the bridge this service calls at
 `guardUrl` and the one that forwards the browser's `orchestration/*` requests
 here; set its `orchestratorUrl` to this service's `listen` address,
 `http://127.0.0.1:9460` by default.

@@ -1,28 +1,29 @@
 ---
-name: Ownlight
-description: A neutral black bench instrument in the hand, where every live number reads off a real dial and the chat is the front panel.
+name: Model Deck
+description: A slate black bench instrument in the hand, where every live number reads off a real dial and the chat is the front panel.
 colors:
-  canvas: "#0A0A0A"
-  panel: "#171717"
-  raised: "#252525"
-  selection: "#303030"
-  sheet: "#141414"
-  sheet-panel: "#202020"
-  hole: "#000000"
-  hairline: "rgba(255,255,255,0.07)"
-  tick: "#707070"
-  legend: "#F5F5F5"
-  lit-cell: "#DCDCDC"
-  legend-soft: "#D4D4D4"
-  muted: "#A3A3A3"
-  faint: "#858585"
-  signal: "#78A9FF"
-  on-signal: "#0A0A0A"
-  glass: "rgba(120,112,104,0.26) over the system blur"
+  canvas: "#0E1114"
+  panel: "#14171B"
+  raised: "#20252B"
+  selection: "#2E353C"
+  sheet: "#14171B"
+  sheet-panel: "#20252B"
+  hole: "#0A0C0E"
+  hairline: "#2E353C"
+  tick: "#6B747D"
+  legend: "#F2F4F5"
+  lit-cell: "#CFD4D9"
+  legend-soft: "#CFD4D9"
+  muted: "#A1A9B1"
+  faint: "#858E97"
+  signal: "#F2F4F5"
+  on-signal: "#14171B"
+  glass: "rgba(107,116,125,0.26) over the system blur"
   glass-border: "rgba(255,255,255,0.10)"
-  ready: "#8DBF96"
-  warn: "#E3A15C"
-  error: "#E88A76"
+  ready: "#A9CEB4"
+  warn: "#DFC17A"
+  error: "#F39898"
+  brand: "#FF705E"
 typography:
   wordmark:
     fontFamily: "Space Grotesk"
@@ -173,36 +174,37 @@ components:
     padding: "3pt"
 ---
 
-# Design System: Ownlight
+# Design System: Model Deck
 
 ## Overview
 
 **Creative North Star: "The Bench Instrument, in the hand"**
 
-Ownlight is a measuring appliance that happens to hold a conversation, and on the phone the conversation is its front panel. The body is neutral black; the panels are one step lighter; the legends are white; and one blue signal is spent only on what is alive or what you press. The chrome floats over the content on glass, the way instruments sit proud of a bench, and there is no tab bar: a hamburger opens one sheet that holds every other destination with a live reading, and the conversations.
+Model Deck is a measuring appliance that happens to hold a conversation, and on the phone the conversation is its front panel. The body is slate black; the panels are one step lighter; the legends are off-white; and what is alive or pressed takes that same off-white, as a filled shape or a heavier weight. The chrome floats over the content on glass, the way instruments sit proud of a bench, and there is no tab bar: a hamburger opens one sheet that holds every other destination with a live reading, and the conversations.
 
 Two faces carry everything. Space Grotesk reads: titles, rows, prose, controls. Space Mono measures: every figure, reading, size, percentage, timestamp and the four printed labels on the chat's instrument strip. A reading the fleet did not measure prints as "—" rather than a guess.
 
-This is the design from the Ownlight native design (2026-09-18): the 1a chat layout with the blue palette, carried to every screen. Where this file and the code disagree, the code is right and this file is stale.
+This is the design from the Model Deck native design (2026-09-18): the 1a chat layout, carried to every screen, in the slate palette the web client shares since December 2026. Where this file and the code disagree, the code is right and this file is stale.
 
 **Key Characteristics:**
 
 - Three flat grounds (canvas, panel, raised) and a selection step; depth is tone, never shadow
 - Glass only where the chrome floats: the menu, the title pill, the actions and the composer
-- One blue signal for live marks, live figures, the round key, action labels and selection
+- Off-white for live marks, the round key and action labels; coral only in the logo
 - Space Grotesk for what reads, Space Mono for what is measured, at three weights each
-- State carried by the form of a mark, and by the blue breathing dot while something answers
+- State carried by the form of a mark, and by the breathing dot while something answers
 - The app ships its two font files; the system face appears nowhere
 
 ## Colors
 
 ### Primary
 
-- **Signal** (`{colors.signal}`): The one accent. It is the breathing dot while a reply, request or task runs, the live TOK/S figure's trace, the needle on the Activity dial, the round Send/Stop/Queue key, the label on a primary pill (Chat, Load, Wake up, Download, Search), the answering mark on a model track, the index tick on a live meter, the selected radio, the GPU bar, and the system tint on controls. Never a heading, never a border, never a wash.
+- **Signal** (`{colors.signal}`): The accent, the same off-white as the legend, so an action stands out by its fill, its capsule or its weight. It is the breathing dot while a reply, request or task runs, the live TOK/S figure's trace, the needle on the Activity dial, the round Send/Stop/Queue key, the label on a primary pill (Chat, Load, Wake up, Download, Search), the answering mark on a model track, the index tick on a live meter, the selected radio, the GPU bar, and the system tint on controls. Never a heading, never a border, never a wash.
 - **On Signal** (`{colors.on-signal}`): The canvas reused as ink on signal, for the key's glyph and the prominent button's label.
 
 ### Secondary
 
+- **Brand** (`{colors.brand}`): The coral of the logo mark and the app icon. Never a control, a state, a figure or a rule.
 - **Ready** (`{colors.ready}`), **Warn** (`{colors.warn}`), **Error** (`{colors.error}`): Real states only. Error is also the rate of a rejected request in the Requests list and the label on a destructive pill.
 
 ### Neutral
@@ -220,9 +222,9 @@ This is the design from the Ownlight native design (2026-09-18): the 1a chat lay
 
 ### Named Rules
 
-**The Signal Rule.** Screenshot any screen and find every blue pixel: each one must be a live mark, a live figure or trace, the needle, the key, a pill or action label, a track's answering mark, a live meter's tick, a chosen radio, the GPU bar, or the system tint on a control. Anything else is wrong.
+**The Red Rule.** Screenshot any screen and find every red pixel: each one must be the logo, an error or a destructive action. Coral stays in the logo, and an error is the paler `{colors.error}` with a symbol or a sentence beside it, so the two are never mistaken for each other.
 
-**The Achromatic Reading Rule.** Readings stay on the neutral ramp: the figure in legend, its word in muted. A number turns blue only when it is live right now (the Activity tile's rate, the strip's figure never; the strip's trace is the blue).
+**The Achromatic Reading Rule.** Readings stay on the neutral ramp: the figure in legend, its word in muted. A figure is legend while it is live and muted once it is the last one measured.
 
 **The Real State Rule.** Ready, warn and error appear only for a state the server reported.
 
@@ -237,7 +239,7 @@ This is the design from the Ownlight native design (2026-09-18): the 1a chat lay
 
 ### Hierarchy
 
-- **Wordmark** (Grotesk 600, 22pt): the app name (`Brand.name`, "Ownlight" unless `APP_DISPLAY_NAME` says otherwise) at the top of the menu sheet. Nowhere else.
+- **Wordmark** (Grotesk 600, 22pt): the app name (`Brand.name`, "Model Deck" unless `APP_DISPLAY_NAME` says otherwise) at the top of the menu sheet. Nowhere else.
 - **Figure, hero** (Mono 700, 64pt, tracking -0.03em): The one dominant rate on Activity.
 - **Figure, strip** (Mono 700, 20pt): TOK/S on the chat's instrument strip; the other three cells at Mono 400, 16pt.
 - **Figure, row** (Mono 400, 12pt): A rate in a reply footer, a list row or a tile, its unit muted beside it.
@@ -263,11 +265,15 @@ This is the design from the Ownlight native design (2026-09-18): the 1a chat lay
 
 ## Layout
 
-A 16pt gutter over the canvas. Every destination is one scrolling column under its chrome: the chrome floats over the content on a canvas fade (solid over the status bar, clear by 28pt below the chrome), and the content scrolls up beneath it. Section headings sit 4pt inside the gutter so they align with the text in the group below.
+A 16pt gutter over the canvas. On a phone every destination is one scrolling column under its chrome: the chrome floats over the content on a canvas fade (solid over the status bar, clear by 28pt below the chrome), and the content scrolls up beneath it. Section headings sit 4pt inside the gutter so they align with the text in the group below.
 
 The chrome is one row: the menu button at the leading edge, the title pill between, up to two glass circles at the trailing edge, all 44pt. Chat carries the instrument strip 10pt under that row. At rest the strip is one 36pt line of readings; it opens to its cells while a reply runs. Under the accessibility sizes the open strip becomes two rows of two cells, the title pill stops growing at the largest standard size, and rows, including the menu's destinations, stack their trailing content.
 
 The menu sheet opens to the full height: a grabber, the wordmark with the connection line and two raised circles (connection settings, close), one sheet-panel group of destination rows (Tasks, Library, Machines, Discover, Activity), each with its live reading at the trailing edge; then the conversations as one group with the open one on the selection ground; and New conversation as the prominent button over a fade at the foot.
+
+**Two panes.** From 640pt wide and 500pt tall (`PaneLayout`), the list stands beside what it opened: conversations beside the thread, profiles beside the model, machines, tasks, results and requests the same way, and Create's form beside its results. The menu is then the list pane on Chat, and Back in any other list returns to it. An open iPhone Duo divides at its crease and draws nothing inside it; an iPad gives the list 46% of the width, between 320 and 380pt. Held half folded with the crease across, the opened thing stands above it and the list below. What is open, the drafts and the reading places live in the store (`OpenDetails`), so a fold or a turn keeps them.
+
+**The side band.** A Duo keeps a band at its trailing edge for the clock and camera. On the closed screen the menu button and the screen's actions stand in that band under the clock, and the title pill takes the leading edge. Content never enters the band.
 
 Width is capped per surface so a reading stays a reading on iPad: the chat thread and composer at 760, the destinations at 760, Activity at 720, detail and settings screens at 700.
 
@@ -296,7 +302,7 @@ Continuous corners at four steps: 18 for groups, cards, tiles and the sheet's co
 - **Destination row** — the menu's destination: symbol in muted, name, and its reading at the trailing edge; 52pt minimum, hairlines between, on the sheet panel ground.
 - **Segments** — a panel capsule with 3pt padding whose chosen segment sits on the selection ground.
 - **Composer** — a glass capsule at 26 with 4pt padding holding the muted tool icons, the field and the key.
-- **State mark** — 8pt by form: solid legend for live, solid signal for answering, dashed for changing, open for idle, struck for unavailable. The breathing mark is the 7pt signal dot that pulses (still under Reduce Motion).
+- **State mark** — 8pt by form: solid ready for live, solid signal for answering, dashed for changing, open for idle, struck for unavailable. The breathing mark is the 7pt signal dot that pulses (still under Reduce Motion).
 - **Memory grille, model track, tuning scale, rate figure, meter** — the instruments, unchanged in construction, recoloured to this ramp.
 
 ## Do's and Don'ts
@@ -304,7 +310,7 @@ Continuous corners at four steps: 18 for groups, cards, tiles and the sheet's co
 ### Do:
 
 - **Do** put every figure, reading and timestamp in Space Mono, and every title, row and sentence in Space Grotesk.
-- **Do** spend blue only on what is alive or pressed.
+- **Do** keep coral in the logo and red for errors and destructive actions.
 - **Do** keep the chrome floating: the menu, the pill, the actions, and on Chat the strip, over a canvas fade.
 - **Do** print "—" for a reading the fleet did not make.
 - **Do** carry state by the mark's form, with the breathing dot for anything answering right now.
@@ -314,6 +320,6 @@ Continuous corners at four steps: 18 for groups, cards, tiles and the sheet's co
 - **Don't** show a tab bar, a large title, or a navigation bar on a destination root.
 - **Don't** add a shadow, a glow, or a gradient other than the two canvas fades.
 - **Don't** use glass on anything that sits in the content.
-- **Don't** colour a figure blue unless it is live now, and never colour a heading.
+- **Don't** colour a figure or a heading.
 - **Don't** set a number in Grotesk or a sentence in Mono.
 - **Don't** invent a fourth Grotesk weight or a fifth figure size.

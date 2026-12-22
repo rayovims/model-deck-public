@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { createDeckFixture } from './fixtures.mjs';
 
 const base = process.env.E2E_BASE || 'http://localhost:4310';
-await mkdir('.test-output/ownlight', { recursive: true });
+await mkdir('.test-output/model-deck', { recursive: true });
 const browser = await chromium.launch({ channel: 'chrome' });
 try {
   for (const width of [1440, 1920, 2560]) {
@@ -70,7 +70,7 @@ try {
       'tasks',
     ]) {
       await page.goto(`${base}/?view=${view}`);
-      await expect(page.locator('.brand')).toContainText('Ownlight');
+      await expect(page.locator('.brand')).toContainText('Model Deck');
       await expect(page.locator('.connection-line').first()).toContainText(
         'Connected',
       );
@@ -110,9 +110,9 @@ try {
         width,
         `${view} leaves unused workspace at ${width}`,
       );
-      assert.equal(layout.background, 'rgb(10, 10, 10)');
+      assert.equal(layout.background, 'rgb(14, 17, 20)');
       await page.screenshot({
-        path: `.test-output/ownlight/${view}-${width}.png`,
+        path: `.test-output/model-deck/${view}-${width}.png`,
       });
     }
     assert.deepEqual(errors, []);

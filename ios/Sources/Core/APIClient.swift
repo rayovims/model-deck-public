@@ -110,7 +110,7 @@ final class DeckAPI: @unchecked Sendable {
         }
     }
 
-    /// Every route is explicitly scoped to the Ownlight guard. Unknown operations fail closed.
+    /// Every route is explicitly scoped to the Model Deck guard. Unknown operations fail closed.
     static func validatePath(_ path: String, method: String) throws -> URLComponents {
         guard ["GET", "POST", "PUT", "DELETE"].contains(method),
               !path.isEmpty, path.utf8.count <= 4_096, !path.hasPrefix("/"), !path.contains("\\"),

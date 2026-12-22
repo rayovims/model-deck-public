@@ -1,5 +1,5 @@
 import XCTest
-@testable import Ownlight
+@testable import ModelDeck
 
 final class StudioTests: XCTestCase {
     private func decode<T: Decodable>(_ type: T.Type, _ string: String) throws -> T { try JSONDecoder().decode(type, from: Data(string.utf8)) }
@@ -131,7 +131,7 @@ final class StudioTests: XCTestCase {
 
     func testMediaLinksStayOnTheScopedStudioRoutes() {
         XCTAssertEqual(StudioPath.media("studio/file/fixture-duet/keyframes/shot01.png"), "studio/file/fixture-duet/keyframes/shot01.png")
-        XCTAssertEqual(StudioPath.media("/bridge/ownlight/studio/poster/fixture-duet"), "studio/poster/fixture-duet")
+        XCTAssertEqual(StudioPath.media("/bridge/model-deck/studio/poster/fixture-duet"), "studio/poster/fixture-duet")
         XCTAssertEqual(StudioPath.thumbnail(project: "fixture-duet", file: "chars/left.png"), "studio/thumb/fixture-duet/chars/left.png?w=480")
         for link in [nil, "", "https://foreign.example/studio/file/x/a.png", "//foreign.example/a.png", "state", "chats",
                      "studio/projects", "studio/file/fixture-duet/../../state", "studio/job/stop"] {
@@ -169,7 +169,7 @@ final class StudioTests: XCTestCase {
         XCTAssertEqual(media.totalLength, 4096)
         XCTAssertEqual(media.contentType, "video/mp4")
         let request = try XCTUnwrap(capture.requests.first)
-        XCTAssertEqual(request.url?.absoluteString, "https://fixture.example/bridge/ownlight/studio/file/fixture-duet/shots/shot01.mp4")
+        XCTAssertEqual(request.url?.absoluteString, "https://fixture.example/bridge/model-deck/studio/file/fixture-duet/shots/shot01.mp4")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Range"), "bytes=10-13")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer studio-fixture-key-never-live")
 
@@ -205,7 +205,7 @@ final class StudioTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StudioStubProtocol.self]
         let session = URLSession(configuration: configuration)
-        let api = DeckAPI(baseURL: URL(string: "https://fixture.example/bridge/ownlight")!, token: "studio-fixture-key-never-live", session: session)
+        let api = DeckAPI(baseURL: URL(string: "https://fixture.example/bridge/model-deck")!, token: "studio-fixture-key-never-live", session: session)
         session.invalidateAndCancel()
         return api
     }

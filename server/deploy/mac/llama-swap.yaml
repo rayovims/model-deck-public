@@ -1,4 +1,7 @@
-# Ownlight writes one profile file per model into ~/ownlight/profiles; nothing is hand-edited here.
+# Model Deck writes one profile file per model into ~/model-deck/profiles; nothing is hand-edited here.
 healthCheckTimeout: 1800
-logLevel: info
+# Chats must never be logged: warn keeps per-request access lines out of the
+# journal, and captureBuffer 0 keeps no request or reply bodies in memory.
+logLevel: warn
+captureBuffer: 0
 models: {}

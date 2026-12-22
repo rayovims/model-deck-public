@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 import json
@@ -35,7 +36,7 @@ class TransferTests(unittest.TestCase):
     def test_verifies_and_publishes_atomically_and_idempotently(self):
         self.run_transfer(); final=self.root/self.spec['id']
         self.assertEqual((final/'model.gguf').read_bytes(), self.content)
-        self.assertEqual(json.loads((final/'.ownlight.json').read_text())['revision'], self.spec['revision'])
+        self.assertEqual(json.loads((final/'.model-deck.json').read_text())['revision'], self.spec['revision'])
         self.assertFalse((self.root/'.partial'/self.spec['id']).exists())
         self.run_transfer(); self.assertEqual(len(self.calls),1); self.assertEqual(self.events[-1]['status'],'completed')
     def test_range_resume(self):
@@ -67,7 +68,7 @@ class TransferTests(unittest.TestCase):
     def test_eof_cancels_worker(self):
         control=d.Control();control.read(io.StringIO(''));self.assertTrue(control.cancelled.is_set())
     def test_untrusted_manifest_paths_and_reserved_names(self):
-        for name in ['../escape','/absolute','a/../b','a\\b','.ownlight.json','a//b']:
+        for name in ['../escape','/absolute','a/../b','a\\b','.model-deck.json','a//b']:
             with self.subTest(name=name),self.assertRaises(ValueError):d.validate_spec({**self.spec,'files':[self.item(name,self.content)]})
         with self.assertRaises(ValueError):d.validate_spec({**self.spec,'files':[self.item('a',b''),self.item('a/b',b'')]})
     def test_symlink_cannot_escape_storage(self):
@@ -81,6 +82,15 @@ class TransferTests(unittest.TestCase):
             with self.subTest(url=url),self.assertRaises(ValueError):redirect.redirect_request(request,None,302,'',{},url)
         target=redirect.redirect_request(request,None,302,'',{},'https://cdn-lfs.hf.co/a')
         self.assertIsNone(target.get_header('Authorization'))
+    def test_a_disk_that_fills_mid_download_fails_at_once_as_disk_full(self):
+        real_open = d.Path.open
+        class Full(io.BytesIO):
+            def write(self, block): raise OSError(errno.ENOSPC, 'No space left on device')
+        def opening(path, mode='r', *args, **kwargs):
+            return Full() if 'w' in mode or 'a' in mode else real_open(path, mode, *args, **kwargs)
+        with patch.object(d.Path, 'open', opening), patch.object(d.time, 'sleep') as retried, self.assertRaises(d.DiskFull):
+            self.run_transfer()
+        retried.assert_not_called()
     def test_disk_reserve_prevents_download(self):
         with patch.object(d.shutil,'disk_usage',return_value=SimpleNamespace(free=d.RESERVE)),self.assertRaises(ValueError):self.run_transfer()
         self.assertFalse(self.calls)

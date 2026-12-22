@@ -1,10 +1,9 @@
-// Ownlight's open O: a white ring with a separate blue light segment.
-export const MARK_BODY =
-  'M81.9495 38.3713A34 34 0 1 1 55.9040 16.5165L53.9939 27.3494A23 23 0 1 0 71.6129 42.1335Z';
-export const MARK_SIGNAL =
-  'M59.3717 17.3171A34 34 0 0 1 80.5590 35.0954L70.6723 39.9175A23 23 0 0 0 56.3397 27.8910Z';
+// Magazine: a loaded model at the front, the rest of the deck fanned behind it.
+export const MARK_DECK = 'M55 10L83 29L55 71ZM82 49L98 78L54 91Z';
+export const MARK_LOADED =
+  'M12.5 6.25H43.75V93.75H23Q12.5 93.75 12.5 83ZM20.125 78.125a8 8 0 1 0 16 0a8 8 0 1 0-16 0Z';
 export const MARK_COLORS = {
-  ground: '#000000',
-  body: '#F5F5F5',
-  signal: '#78A9FF',
+  ground: '#14171B',
+  deck: '#F2F4F5',
+  loaded: '#FF705E',
 } as const;

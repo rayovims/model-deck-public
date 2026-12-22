@@ -1,36 +1,36 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { MARK_BODY, MARK_COLORS, MARK_SIGNAL } from '../lib/brand.ts';
+import { MARK_COLORS, MARK_DECK, MARK_LOADED } from '../lib/brand.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const paths = `<path fill="${MARK_COLORS.body}" d="${MARK_BODY}"/>
-<path fill="${MARK_COLORS.signal}" d="${MARK_SIGNAL}"/>`;
+const paths = `<path fill="${MARK_COLORS.deck}" d="${MARK_DECK}"/>
+<path fill="${MARK_COLORS.loaded}" fill-rule="evenodd" d="${MARK_LOADED}"/>`;
 const svg = (viewBox, content) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">
-<title>Ownlight</title>
+<title>Model Deck</title>
 ${content}
 </svg>\n`;
-const mark = svg('12 12 76 76', paths);
+const mark = svg('0 0 100 100', paths);
 const icon = (small = false) =>
   svg(
     '0 0 100 100',
     `<rect width="100" height="100" rx="${small ? 22 : 0}" fill="${MARK_COLORS.ground}"/>
-<g transform="translate(50 50) scale(${small ? 1.25 : 1}) translate(-50 -50)">
+<g transform="translate(50 50) scale(${small ? 0.74 : 0.6}) translate(-50 -50)">
 ${paths}
 </g>`,
   );
 await mkdir(root + 'public/brand', { recursive: true });
-await writeFile(root + 'public/brand/ownlight-mark.svg', mark);
+await writeFile(root + 'public/brand/model-deck-mark.svg', mark);
 await writeFile(
-  root + 'public/brand/ownlight-symbol.svg',
+  root + 'public/brand/model-deck-symbol.svg',
   svg(
-    '12 12 76 76',
-    `<path fill="currentColor" d="${MARK_BODY}"/>
-<path fill="currentColor" d="${MARK_SIGNAL}"/>`,
+    '0 0 100 100',
+    `<path fill="currentColor" d="${MARK_DECK}"/>
+<path fill="currentColor" fill-rule="evenodd" d="${MARK_LOADED}"/>`,
   ),
 );
-await writeFile(root + 'public/brand/ownlight-icon.svg', icon());
+await writeFile(root + 'public/brand/model-deck-icon.svg', icon());
 await writeFile(root + 'public/favicon.svg', icon(true));
 
 async function png(source, size, output, opaque = false) {
@@ -47,7 +47,7 @@ async function png(source, size, output, opaque = false) {
   return result;
 }
 
-await png(icon(), 1024, 'public/brand/ownlight-icon-1024.png', true);
+await png(icon(), 1024, 'public/brand/model-deck-icon-1024.png', true);
 await png(icon(), 180, 'public/apple-touch-icon.png', true);
 const sizes = [16, 32, 48];
 const entries = [];

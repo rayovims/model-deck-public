@@ -1,6 +1,6 @@
 # Create and ComfyUI
 
-Ownlight's **Create** screen on web and iOS sends a simple prompt, optional
+Model Deck's **Create** screen on web and iOS sends a simple prompt, optional
 negative prompt, size and seed to ComfyUI on a registered GPU machine.
 It shows the queue, generated images and silent MP4 videos. Jobs and prompts are encrypted in the
 server database; images stay in ComfyUI's output directory and are served only
@@ -42,7 +42,7 @@ within 20 seconds. Use a service manager, not a foreground ComfyUI command. For
 another Spark, an argv may invoke SSH with BatchMode, a connect timeout and a
 fixed remote systemctl command. For Windows, use SSH with a fixed owner-managed
 service or scheduled-task wrapper, following that host's actual shell quoting.
-Do not infer a process to kill from a matching Python name. Ownlight does not
+Do not infer a process to kill from a matching Python name. Model Deck does not
 install services, change firewalls or guess arbitrary installation paths.
 
 Verify each command with the owner before deploying. Keep installation-specific
@@ -71,7 +71,7 @@ neither current client displays it or imports saved Studio workflows.
 
 An optional starting image uses LTXVImgToVideoInplace. Clients resize/re-encode it;
 the server verifies a still PNG/JPEG/WebP up to 1 MiB and 16 megapixels before
-uploading under a random Ownlight filename. These inputs remain on the selected
+uploading under a random Model Deck filename. These inputs remain on the selected
 ComfyUI installation and are included in its input storage reading. No image URL
 or user-provided server filesystem path is fetched. Outputs are limited to
 32 MiB per image or 256 MiB per video read and support authenticated byte ranges.
@@ -83,7 +83,7 @@ A configured instance may supply a `storage` argv, executed on the head with a
 arguments, for example:
 
 ```json
-"storage": ["python3", "/opt/ownlight/deck_comfy_storage.py",
+"storage": ["python3", "/opt/model-deck/deck_comfy_storage.py",
             "ComfyUI models=/srv/comfy/models", "ComfyUI outputs=/srv/comfy/output",
             "ComfyUI inputs=/srv/comfy/input", "Studio outputs=/srv/studio/outputs"]
 ```
@@ -98,12 +98,12 @@ blocks, and are separate from the fleet's device-wide free space.
 
 Reads are cached for two minutes, work while ComfyUI is stopped, and appear in
 Create and Machines. Inaccessible folders/timeouts produce partial or unavailable
-readings, never an invented zero. The helper does not delete files. Ownlight
+readings, never an invented zero. The helper does not delete files. Model Deck
 also keeps Comfy Studio's existing outputs and private job journal in Studio.
 
 ## Memory and admission
 
-ComfyUI queue counts include work submitted outside Ownlight. Once discovered,
+ComfyUI queue counts include work submitted outside Model Deck. Once discovered,
 instances are polled by the server in the background;
 configured instances are monitored without first opening Create. Machines and
 the sidebar carry the detected activity and lane hold. A running or queued
@@ -130,8 +130,8 @@ does not stop the service, and the next probe verifies the observed result.
 Start and stop require configured service commands. Stop and unload refuse when
 the queue is busy or cannot be read. There is no automatic forced cancellation.
 External clients can still submit directly to ComfyUI after a queue read; polling
-cannot provide an exclusive lease over those clients. To make Ownlight the sole
-scheduler for a client, that client must submit through Ownlight and its direct
+cannot provide an exclusive lease over those clients. To make Model Deck the sole
+scheduler for a client, that client must submit through Model Deck and its direct
 submission path must be disabled or coordinated. The Comfy Studio adapter below
 does this for configured backends; unrelated direct ComfyUI clients remain outside
 that admission boundary.
@@ -141,14 +141,14 @@ that admission boundary.
 `integrations/install-comfy-studio.py <studio-directory>` installs the adjacent
 `comfy-studio-deck.cjs` adapter into the existing Studio server, preserving a backup
 and refusing unexpected source layouts. Read the Studio's own agent guidance first.
-Add `ownlightInstance` to each managed backend in its private configuration, using
-the corresponding Ownlight instance id. Supply `OWNLIGHT_URL` (including
-`/bridge/ownlight`) and `OWNLIGHT_API_KEY` through its server service environment,
+Add `modelDeckInstance` to each managed backend in its private configuration, using
+the corresponding Model Deck instance id. Supply `MODEL_DECK_URL` (including
+`/bridge/model-deck`) and `MODEL_DECK_API_KEY` through its server service environment,
 never its browser. Restart only when Studio's waiting, queued and running counts
 are zero.
 
 Mapped starts, stops, restarts, cache releases and prompt submissions go through
-Ownlight. A missing key or admission refusal fails closed. Reads, uploads,
+Model Deck. A missing key or admission refusal fails closed. Reads, uploads,
 progress feeds and Studio's existing job-specific cancellation stay on ComfyUI;
 Studio retains its own durable job journal. The adapter never retries a submission.
 Unmapped backends preserve Studio's existing behavior. Run Studio's syntax and
@@ -173,7 +173,7 @@ available. A restart or history clearing is never reported as successful generat
 
 ## Owner API
 
-All paths below are relative to `/bridge/ownlight/` and require the existing
+All paths below are relative to `/bridge/model-deck/` and require the existing
 owner bearer key. The web app uses its own authenticated `/api/deck/` proxy.
 
 | Method | Path                             | Purpose                                                                                                                    |

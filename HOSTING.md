@@ -1,50 +1,47 @@
-# Hosting Ownlight
+# Hosting the web client
 
-The web client is a Cloudflare Worker built by vinext and Vite. A Cloudflare D1
-database stores sign-in sessions and rate limits. Models, chats and machine
-state stay on your Ownlight server. Every page and `/api/deck/*` request checks
-your configured owner identity; never expose the server's bearer key to a browser.
+The web client is one Node process in a container. It keeps sign-in links,
+sessions and rate limits in a small SQLite file, and passes everything else to
+the server on the head. Losing that file only signs the owner out.
 
-## Local development
+## Run it
+
+You need Docker, a hostname with HTTPS in front of the container, and the
+server's owner API reachable from it (section 10 of
+[AGENT-SETUP.md](AGENT-SETUP.md)).
 
 ```sh
-npm ci
-cp .dev.vars.example .dev.vars
-npm run dev -- --hostname localhost --port 4310
+cp .env.example .env && chmod 600 .env   # then fill it in
+docker compose up -d --build
+docker compose ps                         # healthy within half a minute
 ```
 
-Set `OWNLIGHT_OWNER_EMAIL`, `OWNLIGHT_LOCAL_OWNER=1`, `OWNLIGHT_BRIDGE_URL` and
-`OWNLIGHT_BRIDGE_KEY` in `.dev.vars`. Local owner access works only from the
-computer's loopback address. The bridge URL is an origin; the client appends
-`/bridge/ownlight`. For an older server set `OWNLIGHT_BRIDGE_PATH=/bridge/model-deck`.
-Browser test suites intercept API calls with fixtures before navigation.
+`.env` needs the owner email, the HTTPS origin, the bridge URL and key, and one
+sign-in method ([AUTH.md](AUTH.md)). It may also hold `BIND_ADDRESS` and
+`HOST_PORT`; the container listens on `127.0.0.1:3000` unless they say otherwise.
 
-## Deploy to your Cloudflare account
+Point a reverse proxy or a tunnel at that port. It must send
+`X-Forwarded-Proto: https`, as Caddy and Cloudflare Tunnel do. Do not publish the
+port itself: the app trusts the proxy's word for the protocol. Sign-in limits count
+per visitor behind Cloudflare; behind another proxy all visitors share one limit.
 
-1. Authenticate using `npx wrangler login`.
-2. Create a D1 database with `npx wrangler d1 create ownlight-auth`.
-3. Put the returned database ID in `hosting.config.json`. The checked-in ID is
-   an inert placeholder; the file contains no credentials or owner information.
-4. Run `npm run build` to generate `dist/server/wrangler.json`.
-5. Apply the authentication schema:
+If the web client runs on the head, use host networking or an address the
+container can reach for `MODEL_DECK_BRIDGE_URL`; inside a container, `127.0.0.1`
+is the container.
 
-   ```sh
-   npx wrangler d1 execute ownlight-auth --remote --file drizzle/0000_classy_fixer.sql --config dist/server/wrangler.json
-   ```
+## Check it
 
-6. Deploy with `npm run deploy` and note your Worker's HTTPS origin.
-7. Set runtime values with `npx wrangler secret put KEY --config dist/server/wrangler.json`.
-   Enter each value interactively. Required keys are `OWNLIGHT_OWNER_EMAIL`,
-   `OWNLIGHT_ORIGIN`, `OWNLIGHT_BRIDGE_URL`, and `OWNLIGHT_BRIDGE_KEY`.
-8. Configure at least one sign-in method: Google (`AUTH_GOOGLE_ID` and
-   `AUTH_GOOGLE_SECRET`) or email links (`RESEND_API_KEY` and `NOTIFY_FROM`).
-   See [AUTH.md](AUTH.md) for callback routes and owner checks.
+| Check | Expected |
+| --- | --- |
+| `curl -s -o /dev/null -w '%{http_code}\n' https://deck.example.com/api/deck/state` | `401` |
+| Open the site signed out | The sign-in page with the methods you set up |
+| Sign in as the owner | The fleet |
 
-Do not set `OWNLIGHT_LOCAL_OWNER` or `OWNLIGHT_TRUST_SITES_IDENTITY` in this
-Cloudflare deployment. Sites identity headers are trustworthy only when the
-OpenAI Sites host strips and supplies them itself. No Sites account or plugin
-is required for this public distribution.
+When you move it to another hostname, change `MODEL_DECK_ORIGIN` and restart the
+container, or every action is refused.
 
-`OWNLIGHT_ORIGIN` must exactly match the HTTPS address you open. If you add a
-custom domain in Cloudflare, update that setting and the Google callback URL.
-Verify anonymous `/api/deck/state` calls return 401 before using the app.
+## Update it
+
+```sh
+git pull && docker compose up -d --build
+```

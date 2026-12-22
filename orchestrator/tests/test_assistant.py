@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from ownlight_orchestrator.assistant import history_for
-from ownlight_orchestrator.host import Host
-from ownlight_orchestrator.service import Controller
-from ownlight_orchestrator.workspace import TaskError
+from model_deck_orchestrator.assistant import history_for
+from model_deck_orchestrator.host import Host
+from model_deck_orchestrator.service import Controller
+from model_deck_orchestrator.workspace import TaskError
 
 
 class HostTests(unittest.IsolatedAsyncioTestCase):
@@ -18,8 +18,8 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             allowed = AsyncMock()
             host = Host({'hostCommandsEnabled': True, 'hostMachine': 'fixture'}, allowed)
-            with patch.dict(os.environ, {'OWNLIGHT_API_KEY': 'never-pass-this'}):
-                result = await host.run(Path(directory), {'command': 'printf general-assistant > result.txt; printf "%s" "${OWNLIGHT_API_KEY-absent}"'})
+            with patch.dict(os.environ, {'MODEL_DECK_API_KEY': 'never-pass-this'}):
+                result = await host.run(Path(directory), {'command': 'printf general-assistant > result.txt; printf "%s" "${MODEL_DECK_API_KEY-absent}"'})
             self.assertEqual(result['exitCode'], 0)
             self.assertEqual(result['output'], 'absent')
             self.assertEqual((Path(directory) / 'result.txt').read_text(), 'general-assistant')
@@ -51,7 +51,7 @@ class AssistantTests(unittest.IsolatedAsyncioTestCase):
         self.c = Controller(root, {'sandboxImage': 'fixture', 'guardUrl': 'http://fixture',
             'hermesPython': sys.executable, 'hermesSource': str(root),
             'hostCommandsEnabled': True, 'hostMachine': 'fixture'}, 'key')
-        (root / '.ownlight-revision').write_text('fixture')
+        (root / '.model-deck-revision').write_text('fixture')
         self.c.fleet = AsyncMock(return_value={'running': ['model'], 'models': [
             {'id': 'model', 'status': 'loaded', 'context': 131072, 'capabilities': {'tools': True}}]})
         self.project = await self.c.import_project({'kind': 'assistant', 'name': 'General assistant'})

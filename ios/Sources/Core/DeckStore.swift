@@ -45,6 +45,9 @@ final class DeckStore {
     var selectedTab: DeckTab = .chat
     /// The menu sheet that holds the conversations and the other destinations.
     var menuPresented = false
+    var open = OpenDetails()
+    /// Counts the downloads started from a repository, so Discover shows them.
+    var downloadStarted = 0
     /// The orchestration service's projects and tasks, polled beside the state: nil
     /// until it answers, with `taskIndexError` while it cannot.
     var taskIndex: TaskIndex?
@@ -62,7 +65,10 @@ final class DeckStore {
     var notice: String?
     var connectionProblem: String?
     var api: DeckAPI?
-    var connectionURL = UserDefaults.standard.string(forKey: "ownlight.serverURL") ?? UserDefaults.standard.string(forKey: "modelDeck.serverURL") ?? ""
+    static let serverURLKey = "serverURL"
+    /// The address under its current key, or under the ones earlier releases saved it with.
+    var connectionURL = [serverURLKey, "ownlight.serverURL", "modelDeck.serverURL"]
+        .lazy.compactMap { UserDefaults.standard.string(forKey: $0) }.first ?? ""
     var lastRefresh: Date?
     private var generation = UUID()
     private var started = false
@@ -81,7 +87,7 @@ final class DeckStore {
     private var deletedChatIDs: Set<String> = []
     /// Every profile this workspace has reported, so an open conversation can still
     /// name the machine its model runs on after the guard leaves that profile out.
-    @ObservationIgnored private var lastKnownModels: [String: DeckModel] = [:]
+    @ObservationIgnored private(set) var lastKnownModels: [String: DeckModel] = [:]
     private let makeAPI: (URL, String) -> DeckAPI
 
     init(makeAPI: @escaping (URL, String) -> DeckAPI = { DeckAPI(baseURL: $0, token: $1) }) {
@@ -222,9 +228,10 @@ final class DeckStore {
             chats = []
             queues = [:]
             deletedChatIDs = []
+            open = OpenDetails()
             feed.reset()
             connectionURL = trimmedURL
-            UserDefaults.standard.set(trimmedURL, forKey: "ownlight.serverURL")
+            UserDefaults.standard.set(trimmedURL, forKey: Self.serverURLKey)
             isDemo = false
             isConnected = true
             isReachable = true
@@ -252,6 +259,7 @@ final class DeckStore {
         chats = []
         queues = [:]
         deletedChatIDs = []
+        open = OpenDetails()
         feed.reset()
         selectedModelID = ""
         isDemo = true
@@ -281,6 +289,7 @@ final class DeckStore {
         chats = []
         queues = [:]
         deletedChatIDs = []
+        open = OpenDetails()
         feed.reset()
         selectedModelID = ""
         isConnected = false

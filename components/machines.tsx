@@ -91,6 +91,7 @@ const KIND_LABELS: Record<MachineKind, string> = {
   'dgx-spark': 'DGX Spark',
   'mac-studio': 'Mac Studio',
   'windows-pc': 'Windows PC',
+  'linux-pc': 'Linux PC',
   machine: '',
 };
 const REGISTRY_ID = /^[a-z0-9][a-z0-9-]{1,31}$/;
@@ -139,7 +140,7 @@ const FIELDS: Record<RegistryKind, Field[]> = {
     {
       key: 'models',
       label: 'Model storage folder',
-      placeholder: 'D:/ownlight/models',
+      placeholder: 'D:/model-deck/models',
     },
     {
       key: 'mac',
@@ -205,7 +206,7 @@ function modelStage(state: DeckState, model: Model) {
 function duty(machine: FleetMachine, known: Fleet) {
   const engines = machine.telemetry?.engines?.map(engineLabel) || [];
   if (machine.id === 'head' || machine.telemetry?.role.toLowerCase() === 'head')
-    return `Runs the guard, chats, and ${engines.length ? words(engines) : 'llama.cpp and vLLM'} models.`;
+    return `Runs Model Deck, chats, and ${engines.length ? words(engines) : 'llama.cpp and vLLM'} models.`;
   if (!machine.standalone)
     return `Pairs with ${machineLabel('head', known)} for two-machine models.`;
   if (engines.length) return `Runs ${words(engines)} models.`;
@@ -406,7 +407,7 @@ function swapUrlError(swap: string) {
       hostinfo,
     ) || [];
   if (netloc.slice(0, Math.max(at, 0)).replace(':', ''))
-    return 'Remove the user name and password from the llama-swap URL. The guard refuses credentials in it.';
+    return 'Remove the user name and password from the llama-swap URL. Model Deck refuses credentials in it.';
   if (
     !host ||
     (bracketed ? !bracketedHost(host) : /[[\]]/.test(hostinfo)) ||
@@ -416,7 +417,7 @@ function swapUrlError(swap: string) {
   if (!/^[0-9]+$/.test(port) || Number(port) > 65535)
     return 'Add the port llama-swap listens on after the host, a number up to 65535, such as http://host:9293.';
   if (!/^\/?\??#?$/.test(rest))
-    return `Remove ${rest} after the port. The guard needs only the scheme, host and port, such as http://host:9293.`;
+    return `Remove ${rest} after the port. Model Deck needs only the scheme, host and port, such as http://host:9293.`;
   return '';
 }
 function windowsPathError(value: string, what: string, example: string) {
@@ -451,7 +452,7 @@ function draftErrors(draft: Draft, kind: RegistryKind, known: Fleet): Draft {
         : !REGISTRY_ID.test(id)
           ? id.length < 2
             ? 'Use at least 2 letters or digits in the short label. They form the machine id.'
-            : `The machine id ${id} has ${id.length} characters and the guard allows 32. Shorten the short label.`
+            : `The machine id ${id} has ${id.length} characters and the limit is 32. Shorten the short label.`
           : sameLabel
             ? `${sameLabel.name} already uses this label.`
             : sameId
@@ -474,7 +475,7 @@ function draftErrors(draft: Draft, kind: RegistryKind, known: Fleet): Draft {
       : !python.startsWith('/')
         ? 'Enter the absolute path of the Python that runs MLX on the Mac.'
         : !REMOTE_PATH.test(python)
-          ? 'Use only letters, digits and . _ + - / in the Python path. The guard passes it to a shell over SSH, so spaces and other symbols are refused.'
+          ? 'Use only letters, digits and . _ + - / in the Python path. It is passed to a shell over SSH, so spaces and other symbols are refused.'
           : python.split('/').includes('..')
             ? 'Remove the .. segments and enter the direct path to the Python that runs MLX.'
             : '',
@@ -489,7 +490,7 @@ function draftErrors(draft: Draft, kind: RegistryKind, known: Fleet): Draft {
       ? windowsPathError(
           draft.models.trim(),
           'the folder that holds downloaded models',
-          'D:/ownlight/models',
+          'D:/model-deck/models',
         )
       : '',
     mac:
@@ -1022,7 +1023,7 @@ function MachineDetail({
   );
 }
 
-function AddMachine({ state, known }: { state: DeckState; known: Fleet }) {
+function AddMachine({ known }: { known: Fleet }) {
   const [kind, setKind] = useState<RegistryKind>('mac-studio');
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [visited, setVisited] = useState<Partial<Record<FieldKey, true>>>({});
@@ -1067,9 +1068,9 @@ function AddMachine({ state, known }: { state: DeckState; known: Fleet }) {
       <DialogHeader>
         <DialogTitle>Add a machine</DialogTitle>
         <DialogDescription>
-          Machines are added on {head}, not from the browser. The guard reads
-          its machine list from a file on {head}, so no browser session can
-          grant a machine access to your rack.
+          Machines are added on {head}, not from the browser. Model Deck reads
+          its machine list from a file on {head}, so no browser session can add
+          one.
         </DialogDescription>
       </DialogHeader>
       <ol className="fleet-add-steps">
@@ -1077,8 +1078,9 @@ function AddMachine({ state, known }: { state: DeckState; known: Fleet }) {
           <>
             <li>
               Install a CUDA build of llama.cpp, llama-swap and Python on the
-              PC, copy deck_pc.py and deck_transfer.py into its ownlight folder,
-              and let llama-swap through Windows Firewall for this network.
+              PC, copy deck_pc.py and deck_transfer.py into its model-deck
+              folder, and let llama-swap through Windows Firewall for this
+              network.
             </li>
             <li>
               Authorize {head}’s SSH key{user ? ` for ${user}` : ''} on the PC,
@@ -1102,13 +1104,12 @@ function AddMachine({ state, known }: { state: DeckState; known: Fleet }) {
           </>
         )}
         <li>
-          {state.machineRegistry === 'environment'
-            ? `Create machines.json on ${head} with your current machines and this entry. Until that file exists, the guard reads its machines from environment settings.`
-            : `Add the entry to machines.json on ${head}.`}
+          Add the entry to <code>machines</code> in{' '}
+          <code>~/.config/model-deck/config.json</code> on {head}.
         </li>
         <li>
-          Restart the guard when no request is running. Loaded models stay
-          loaded across the restart; requests in flight are cut.
+          Restart the Model Deck server when no request is running. Loaded
+          models stay loaded across the restart; requests in flight are cut.
         </li>
       </ol>
       <form
@@ -1277,12 +1278,12 @@ export function Machines({
         <EmptyView
           icon={<Server size={28} />}
           title="No machines reported"
-          description={`The guard on ${head} has not reported any machines or disks. Check that it is running, then retry the connection.`}
+          description={`The server on ${head} has not reported any machines or disks. Check that it is running, then retry the connection.`}
         />
       )}
       <Dialog open={adding} onOpenChange={setAdding}>
         <DialogContent id="add-machine" className="add-machine-dialog">
-          {adding && <AddMachine state={state} known={known} />}
+          {adding && <AddMachine known={known} />}
         </DialogContent>
       </Dialog>
     </div>

@@ -8,11 +8,11 @@ web
 
 ## Users
 
-One owner who runs a home fleet of machines for local models, for example two NVIDIA DGX Sparks (used as a pair and singly), a Mac Studio M3 Ultra, and a Windows desktop with two RTX 5090s. The owner uses Ownlight at a desk and away from it on an iPhone. On the phone they do every job the desk does: chat with models, check what is loaded on which machine and wake or sleep the PC, watch live requests while OpenCode agents run, and manage models (download, load, unload, settings, free up space). Sign-in is owner-only; there is no other audience.
+One owner who runs a home fleet of machines for local models, for example two NVIDIA DGX Sparks (used as a pair and singly), a Mac Studio M3 Ultra, and a Windows desktop with two RTX 5090s. The owner uses Model Deck at a desk and away from it on an iPhone. On the phone they do every job the desk does: chat with models, check what is loaded on which machine and wake or sleep the PC, watch live requests while OpenCode agents run, and manage models (download, load, unload, settings, free up space). Sign-in is owner-only; there is no other audience.
 
 ## Product Purpose
 
-Ownlight is the control surface for the fleet. It finds and downloads models from Hugging Face onto a chosen machine, turns them into llama.cpp, vLLM, MLX or NInfer runtime profiles, loads and unloads them within each machine's memory, chats with any loaded model (images, web search and fetch, Markdown replies), and measures every request live: prompt progress, generation rate, context use, queueing. Success is that the owner always knows what is loaded where and what each machine is doing, and can act on it from either device without a terminal.
+Model Deck is the control surface for the fleet. It finds and downloads models from Hugging Face onto a chosen machine, turns them into llama.cpp, vLLM, MLX or NInfer runtime profiles, loads and unloads them within each machine's memory, chats with any loaded model (images, web search and fetch, Markdown replies), and measures every request live: prompt progress, generation rate, context use, queueing. Success is that the owner always knows what is loaded where and what each machine is doing, and can act on it from either device without a terminal.
 
 ## Positioning
 
@@ -38,13 +38,13 @@ A private cockpit over hardware the owner physically owns, not a hosted AI chat 
 - Free up space reviews the exact copy, recovered space and affected profiles before deleting; protected launchers stay read-only.
 - Machines with power control offer Put to sleep and Wake up; Add a machine produces a checked configuration entry.
 - No credential reaches the client bundle.
-- Stack: vinext (Next-style) on Cloudflare Workers, React 19, Tailwind 4, shadcn on Base UI primitives, lucide icons. Playwright suites in `tests/` cover desktop Chrome and phone Chrome and WebKit, including Safari software-keyboard geometry; structural changes update them.
+- Stack: vinext (Next-style) on Node in one container, React 19, Tailwind 4, shadcn on Base UI primitives, lucide icons. Playwright suites in `tests/` cover desktop Chrome and phone Chrome and WebKit, including Safari software-keyboard geometry; structural changes update them.
 
 ## Brand Commitments
 
-- Name: Ownlight, with an open white O and blue light segment shared by web and iOS. See BRAND.md.
+- Name: Model Deck, with the Magazine mark, a fanned deck whose front card is coral, shared by web and iOS. See BRAND.md.
 - Voice: plain and specific. Buttons name the action in sentence case. Errors say what happened and what to do next, with no exclamation marks. Meta text is written in words, never joined with "·". Estimated numbers are labelled as estimated; a missing value is shown as "—".
-- The look is a Braun-style instrument panel shared with the native iOS app so both read as one product: neutral black body, white legends, one signal blue, dark appearance only. Memory is written as numbers, never drawn as dot grilles, because a grille spends too much space on one reading. See DESIGN.md.
+- The look is a Braun-style instrument panel shared with the native iOS app so both read as one product: slate body, white legends, one off-white signal, dark appearance only. Memory is written as numbers, never drawn as dot grilles, because a grille spends too much space on one reading. See DESIGN.md.
 
 ## Evidence on Hand
 

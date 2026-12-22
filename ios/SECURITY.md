@@ -5,13 +5,13 @@
 Report it privately through GitHub: on this repository’s Security tab, choose
 Report a vulnerability. Please do not open a public issue. Include what you
 found, how to reproduce it, and which part of the app it affects. You will get
-a reply in the advisory thread. Problems in the Ownlight server or web client
-belong in the [web repository](https://github.com/rayovims/ownlight-public).
+a reply in the advisory thread. Problems in the Model Deck server or web client
+belong in the [web repository](https://github.com/rayovims/model-deck-public).
 
 ## The access model
 
-Ownlight has one user, the owner, by design. The app calls the server’s owner
-API (`/bridge/ownlight/*`) directly with one bearer key, `OWNLIGHT_API_KEY`.
+Model Deck has one user, the owner, by design. The app calls the server’s owner
+API (`/bridge/model-deck/*`) directly with one bearer key, `MODEL_DECK_API_KEY`.
 Whoever holds the key has full owner control of the server.
 
 - The key is kept only in the device Keychain, readable while the device is

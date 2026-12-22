@@ -101,7 +101,7 @@ actor DemoBackend {
             promptTokens: 384, completionTokens: 158)
         seed.details["dddd00000000000000000033"] = seededDetails(
             model: "demo-qwen-32b", engine: "llama.cpp", started: now - 2_400, completed: now - 2_361, round: 2,
-            prompt: "Summarise the guard’s admission rules for a connected app.",
+            prompt: "Summarise the server’s admission rules for a connected app.",
             reply: "A ready model serves personal requests side by side up to its parallel setting. Requests beyond it wait in a first-come queue, and a load, an unload or a customer lease still needs the machine to itself.",
             promptTokens: 12_480, completionTokens: 1_902)
         guard scenario == "parallel",
@@ -450,7 +450,7 @@ actor DemoBackend {
         demoTasks.projects = [
             TaskProject(id: Self.assistantProjectID, name: "General assistant", source: "", status: "ready", error: nil,
                         testCommand: "", kind: "assistant", computer: Self.assistantComputer),
-            TaskProject(id: Self.codingProjectID, name: "ownlight-ios", source: "https://github.com/demo-lab/ownlight-ios",
+            TaskProject(id: Self.codingProjectID, name: "model-deck-ios", source: "https://github.com/demo-lab/model-deck-ios",
                         status: "ready", error: nil, testCommand: "swift test", kind: "coding", computer: nil)
         ]
 
@@ -494,7 +494,7 @@ actor DemoBackend {
             review: TaskReview(approved: true, summary: "The change is small and matches the request. The retry count is bounded, network errors are told apart from the rest, and the test exercises the real queue rather than a mock."),
             test: TaskTest(command: "swift test", exitCode: 0,
                            output: "Test Suite 'All tests' passed.\n\t Executed 43 tests, with 0 failures (0 unexpected) in 1.208 (1.315) seconds"),
-            branch: "ownlight/task-\(reviewID.suffix(6))", baseCommit: "3a37984", resultCommit: "b71c0de", kind: "coding"))
+            branch: "model-deck/task-\(reviewID.suffix(6))", baseCommit: "3a37984", resultCommit: "b71c0de", kind: "coding"))
         demoTasks.diffs[reviewID] = Self.reviewDiff
         for (offset, message) in ["Task queued", "Planning started", "Plan accepted with 2 steps", "Step 1 completed", "Step 2 completed",
                                   "Tests passed", "Review approved"].enumerated() {
@@ -514,7 +514,7 @@ actor DemoBackend {
                     AgentStep(id: "step-2", title: "Rename the page title and heading", goal: "Change the page title and heading to Fleet.",
                               dependsOn: ["step-1"], status: "cancelled", model: secondWorker)],
             error: "Step “Rename the navigation entry” failed: its patch did not apply to the task branch because components/nav.tsx changed after planning. Retry to plan again from the current branch.",
-            branch: "ownlight/task-\(failedID.suffix(6))", baseCommit: "3a37984", kind: "coding"))
+            branch: "model-deck/task-\(failedID.suffix(6))", baseCommit: "3a37984", kind: "coding"))
         for (offset, message) in ["Task queued", "Planning started", "Plan accepted with 2 steps", "Step 1 failed: the patch did not apply",
                                   "Task failed"].enumerated() {
             recordTaskEvent(failedID, kind: "task", message: message, at: now - 2_700 + Double(offset) * 50)
@@ -706,7 +706,7 @@ actor DemoBackend {
         demoTasks.tasks.insert(CodingTask(
             id: requestID, projectId: project.id, title: String(title), prompt: prompt, coordinator: coordinator.id, workers: workerIDs,
             status: "running", phase: "planning", preparation: waking.map { "Waking \($0)" }, wakeSleeping: wake,
-            createdAt: now, updatedAt: now, steps: [], branch: "ownlight/task-\(requestID.suffix(6))", baseCommit: "3a37984", kind: "coding"), at: 0)
+            createdAt: now, updatedAt: now, steps: [], branch: "model-deck/task-\(requestID.suffix(6))", baseCommit: "3a37984", kind: "coding"), at: 0)
         recordTaskEvent(requestID, kind: "task", message: "Task queued", at: now)
         recordTaskEvent(requestID, kind: "task", message: waking.map { "Waking \($0)" } ?? "Planning started", at: now)
         demoTasks.runs[requestID] = DemoRun(began: now)
@@ -747,7 +747,7 @@ actor DemoBackend {
         let began = waking ? now + 2 : now
         demoTasks.replies[taskID] = DemoReply(messageID: messageID, began: began, answer: answers[turn % answers.count])
         recordTaskEvent(taskID, kind: "reply", message: waking ? "Waking the model’s computer before replying" : "Reply started", at: now)
-        recordTaskEvent(taskID, kind: "command", message: ["hostname && uptime", "ls -la ~/ownlight", "df -h /"][turn % 3], at: began + 1)
+        recordTaskEvent(taskID, kind: "command", message: ["hostname && uptime", "ls -la ~/model-deck", "df -h /"][turn % 3], at: began + 1)
         recordTaskEvent(taskID, kind: "command-result",
                         message: ["spark-1\n 10:14:02 up 12 days,  3:41,  1 user,  load average: 0.42, 0.37, 0.29",
                                   "total 12\ndrwxr-xr-x  4 owner owner 4096 Sep 18 09:58 .\n-rw-r--r--  1 owner owner  812 Sep 18 09:58 config.toml",
@@ -788,7 +788,7 @@ actor DemoBackend {
         demoTasks.tasks.insert(CodingTask(
             id: newID, projectId: task.projectId, title: task.title, prompt: task.prompt, coordinator: task.coordinator, workers: task.workers,
             status: "running", phase: "planning", wakeSleeping: task.wakeSleeping, createdAt: now, updatedAt: now, steps: [],
-            branch: "ownlight/task-\(newID.suffix(6))", baseCommit: "3a37984", parentId: id, kind: "coding"), at: 0)
+            branch: "model-deck/task-\(newID.suffix(6))", baseCommit: "3a37984", parentId: id, kind: "coding"), at: 0)
         recordTaskEvent(newID, kind: "task", message: "Task queued", at: now)
         recordTaskEvent(newID, kind: "task", message: "Retrying after the previous attempt \(TaskWords.status(task.status).lowercased()); guidance and its findings carried forward", at: now)
         recordTaskEvent(newID, kind: "task", message: "Planning started", at: now)
@@ -1435,7 +1435,7 @@ actor DemoBackend {
         return RequestDetails(previewBytes: 4_096, rounds: rounds)
     }
 
-    private static let lanReply = "The connected app is streaming a reply through the same guard the phone uses. Nothing here reaches a real model: the offline demo produces this text locally so the monitor has something to measure. Each request keeps its own sequence, its own token counts and its own share of the context window, which is what the parallel setting on a profile controls."
+    private static let lanReply = "The connected app is streaming a reply through the same server the phone uses. Nothing here reaches a real model: the offline demo produces this text locally so the monitor has something to measure. Each request keeps its own sequence, its own token counts and its own share of the context window, which is what the parallel setting on a profile controls."
 
     private func completeControl(_ control: Control, now: Double) {
         let payload = control.data
@@ -1668,7 +1668,7 @@ actor DemoBackend {
         let machines = Double(artifact.total) / gib > 105 ? 2 : 1
         let weights = Double(artifact.total) / gib / Double(machines)
         let machineGiB = 121.0
-        let runtimeGiB = (machineGiB * 0.86).rounded()
+        let runtimeGiB = (machineGiB * 0.86).rounded() 
         let perToken = 163_840.0 / gib
         let budget = max(0, runtimeGiB - weights - 6)
         var parallel = 4

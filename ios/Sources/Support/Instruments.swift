@@ -59,7 +59,7 @@ struct ScaleCeiling: Equatable {
 
 // MARK: - Tuning scale
 
-/// A printed tuning scale with one needle. A live needle is signal teal and
+/// A printed tuning scale with one needle. A live needle is the signal colour and
 /// settles on a damped spring; a resting needle, muted with an open ball, marks
 /// the last measured value; an off scale has no needle.
 struct TuningScale: View {
@@ -391,12 +391,13 @@ struct MemoryGrille: View {
     var body: some View {
         let lit = mode == .reading ? Self.litCells(used: used, total: total) : 0
         // Under the accessibility sizes the grille halves its columns and doubles its
-        // cells; a narrow width halves the columns alone.
+        // cells; a narrow width shrinks them, then halves the columns.
         ViewThatFits(in: .horizontal) {
             if typeSize.isAccessibilitySize {
                 cells(columns: 16, diameter: cellSize * 2, lit: lit)
             } else {
                 cells(columns: 32, diameter: cellSize, lit: lit)
+                cells(columns: 32, diameter: cellSize - 1, lit: lit)
             }
             cells(columns: 16, diameter: cellSize, lit: lit)
         }
@@ -584,7 +585,7 @@ struct StateMark: View {
             let ring = bounds.insetBy(dx: line / 2, dy: line / 2)
             switch form {
             case .live:
-                context.fill(Path(ellipseIn: bounds), with: .color(DeckTheme.text))
+                context.fill(Path(ellipseIn: bounds), with: .color(DeckTheme.ready))
             case .answering:
                 context.fill(Path(ellipseIn: bounds), with: .color(DeckTheme.accent))
             case .changing:
@@ -632,7 +633,7 @@ private struct CapitalsCentre: ViewModifier {
 
 // MARK: - Model track
 
-/// A model's life as one track with four stops. The mark is signal teal while
+/// A model's life as one track with four stops. The mark is the signal colour while
 /// answering, solid at rest and dashed while loading, with the estimated share of
 /// the load filled in.
 struct ModelTrack: View {

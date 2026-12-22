@@ -9,14 +9,14 @@ helpers, orchestrator). You will get a reply in the advisory thread.
 
 ## The access model
 
-Ownlight has one user, the owner, by design.
+Model Deck has one user, the owner, by design.
 
 - Web client: every page and every `/api/deck/*` request checks the signed-in
-  account against `OWNLIGHT_OWNER_EMAIL`, and mutations must come from
-  `OWNLIGHT_ORIGIN`. The proxy forwards only an allowlist of methods and
+  account against `MODEL_DECK_OWNER_EMAIL`, and mutations must come from
+  `MODEL_DECK_ORIGIN`. The proxy forwards only an allowlist of methods and
   paths. See [AUTH.md](AUTH.md).
-- Server owner API (`/bridge/ownlight/*`): one bearer key,
-  `OWNLIGHT_API_KEY`, listening on loopback behind a TLS proxy or tunnel the
+- Server owner API (`/bridge/model-deck/*`): one bearer key,
+  `MODEL_DECK_API_KEY`, listening on loopback behind a TLS proxy or tunnel the
   owner provides. Whoever holds the key has full owner control.
 - LAN gateway (port 9292): no key. It is meant for a trusted LAN; anyone who
   can reach it can run and load models. It must never reach the internet.

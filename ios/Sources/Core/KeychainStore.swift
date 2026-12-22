@@ -3,7 +3,7 @@ import Security
 
 enum KeychainStore {
     /// Scoped to the bundle id, so a build with another bundle prefix keeps its own key.
-    private static let service = (Bundle.main.bundleIdentifier ?? "ownlight") + ".owner-key"
+    private static let service = (Bundle.main.bundleIdentifier ?? "model-deck") + ".owner-key"
     private static let account = "owner"
 
     private static var query: [String: Any] {

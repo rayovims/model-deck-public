@@ -61,7 +61,7 @@ struct StudioImage: View {
 /// client, so the owner key, the redirect refusal and the allowlist apply to
 /// every read and the key never reaches AVFoundation's own loader.
 final class StudioVideoLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
-    static let scheme = "ownlight-studio"
+    static let scheme = "model-deck-studio"
     /// Two MiB per read keeps each answer well under the client's size limit.
     static let chunk = 2 * 1_024 * 1_024
 

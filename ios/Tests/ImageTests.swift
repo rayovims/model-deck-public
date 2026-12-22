@@ -1,5 +1,5 @@
 import XCTest
-@testable import Ownlight
+@testable import ModelDeck
 
 final class ImageTests: XCTestCase {
     func testScopedRoutes() throws {

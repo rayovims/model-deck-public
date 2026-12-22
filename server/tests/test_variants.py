@@ -3,20 +3,20 @@ import unittest
 from types import SimpleNamespace
 
 import support
-from ownlight_server.settings import ModelSettings
-from ownlight_server.deck import Ownlight
+from model_deck_server.settings import ModelSettings
+from model_deck_server.deck import Deck
 
 
 class VariantSettingsTests(unittest.TestCase):
     def setUp(self):
         self.original = 'deepseek-v4-flash-0731-tp2'
         self.variant = 'deepseek-v4-flash-0731-fast-tp2'
-        self.deck = Ownlight.__new__(Ownlight)
+        self.deck = Deck.__new__(Deck)
         self.deck.db = SimpleNamespace(get=lambda *_: None)
         self.deck.s = SimpleNamespace(PROFILES={
             self.original: {'context': 1000000},
             self.variant: {'context': 1000000, 'sourceModel': self.original},
-        }, CATALOG=support.config.load_catalog(self.catalog())[1])
+        }, CATALOG=support.config.load_catalog(self.catalog())[1], STREAM_PROGRESS_MODELS=frozenset())
 
     def catalog(self):
         path = support.Path(support.tempfile.mkdtemp()) / 'catalog.json'

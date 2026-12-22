@@ -230,6 +230,29 @@ for (const engine of [chromium, webkit]) {
     await option.tap();
     await fits('.copy-field, .code-block');
     await expect(
+      page.getByRole('tab', { name: 'Launch', exact: true }),
+    ).toHaveAttribute('aria-selected', 'true');
+    await page.getByRole('radio', { name: 'Codex CLI', exact: true }).tap();
+    const launch = await page
+      .getByLabel('Launch command', { exact: true })
+      .innerText();
+    assert.ok(
+      launch.includes(
+        new URL(fixture.state.apiBase).origin + '/model-deck/cli ',
+      ) &&
+        launch.endsWith(
+          '/model-deck launch codex --model deck-' + 'd'.repeat(16),
+        ),
+      launch,
+    );
+    await fits('.launch-choices [role="radio"], .code-block');
+    await page.getByRole('button', { name: 'Copy launch command' }).tap();
+    await expect(
+      page.getByRole('button', { name: 'Copy launch command' }),
+    ).toContainText('Copied');
+    await page.screenshot({ path: `.test-output/mobile/${name}-launch.png` });
+    await page.getByRole('tab', { name: 'OpenCode', exact: true }).tap();
+    await expect(
       page.getByRole('tab', { name: 'OpenCode model', exact: true }),
     ).toHaveAttribute('aria-selected', 'true');
     const models = JSON.parse(
@@ -249,7 +272,7 @@ for (const engine of [chromium, webkit]) {
     const full = JSON.parse(
       await page.getByLabel('OpenCode configuration').innerText(),
     );
-    assert.deepEqual(full.provider['ownlight'].models, models);
+    assert.deepEqual(full.provider['model-deck'].models, models);
     await page.getByRole('button', { name: 'Copy OpenCode config' }).tap();
     await expect(
       page.getByRole('button', { name: 'Copy OpenCode config' }),
@@ -261,6 +284,25 @@ for (const engine of [chromium, webkit]) {
       '.opencode-export [role="tablist"], .opencode-export [role="tab"], .code-block',
     );
     await page.screenshot({ path: `.test-output/mobile/${name}-opencode.png` });
+    await page.getByRole('tab', { name: 'Launch', exact: true }).tap();
+    await dialogFits();
+    await fits('.launch-choices [role="radio"], .code-block');
+    await page.screenshot({
+      path: `.test-output/mobile/${name}-launch-375.png`,
+    });
+    await page.getByRole('radio', { name: 'Windows', exact: true }).tap();
+    await expect(
+      page.getByLabel('Launch command', { exact: true }),
+    ).toContainText(
+      '; python $HOME\\.model-deck\\model-deck.py launch codex --model deck-' +
+        'd'.repeat(16),
+    );
+    await dialogFits();
+    await fits('.launch-choices [role="radio"], .code-block');
+    await page.screenshot({
+      path: `.test-output/mobile/${name}-launch-windows-375.png`,
+    });
+    await page.getByRole('radio', { name: 'Mac or Linux', exact: true }).tap();
     await page.setViewportSize({ width: 440, height: 956 });
     await page.getByRole('button', { name: 'Close', exact: true }).tap();
     fixture.flags.offline = true;
@@ -291,7 +333,7 @@ for (const engine of [chromium, webkit]) {
     await page.getByRole('button', { name: 'Close', exact: true }).tap();
     assert.deepEqual(errors, []);
     console.log(
-      `PASS ${name}: iPhone 17 Pro Max portrait, 72px and 26px compact viewports, landscape, 375px, navigation, downloads, model/chat settings, multiline send/stop/retry, request details, OpenCode copy, offline recovery, touch targets, console`,
+      `PASS ${name}: iPhone 17 Pro Max portrait, 72px and 26px compact viewports, landscape, 375px, navigation, downloads, model/chat settings, multiline send/stop/retry, request details, launch and OpenCode copy, offline recovery, touch targets, console`,
     );
   } catch (error) {
     await page.screenshot({ path: `.test-output/mobile/${name}-failure.png` });

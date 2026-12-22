@@ -3,6 +3,7 @@ import SwiftUI
 struct ActivityView: View {
     @Environment(DeckStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.deckPane) private var pane
     @State private var requestFilter = "All"
     @State private var query = ""
     @State private var connectionPresented = false
@@ -19,7 +20,7 @@ struct ActivityView: View {
     private static let shortLog = 14
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: store.path(\.request, in: pane)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     rateHero
@@ -42,6 +43,9 @@ struct ActivityView: View {
             // control of a pushed request.
             .navigationTitle("Activity")
             .screenChrome { chrome }
+            .navigationDestination(for: String.self) { _ in
+                if let trace = store.shownRequest { RequestDetailView(trace: trace) }
+            }
             .sheet(isPresented: $connectionPresented) { APIConnectionView() }
             .alert("Resume recovery?", isPresented: $recoveryPresented) {
                 Button("Cancel", role: .cancel) {}
@@ -89,7 +93,7 @@ struct ActivityView: View {
     private func name(_ model: String) -> String { modelOf(model)?.name ?? model }
     private func title(_ model: String) -> String { modelOf(model).map(store.fleet.modelTitle) ?? model }
     private func machine(_ trace: RequestTrace) -> String? { modelOf(trace.model).map(store.fleet.modelMachine) }
-    /// Where a request came from and the machine answering it: "Ownlight chat · Spark 1".
+    /// Where a request came from and the machine answering it: "Model Deck chat · Spark 1".
     private func origin(_ trace: RequestTrace) -> String {
         [LiveMetrics.sourceLabel(trace.source), machine(trace)].compactMap { $0 }.joined(separator: " · ")
     }
@@ -298,7 +302,7 @@ struct ActivityView: View {
         return "\(LiveMetrics.sourceLabel(trace.source)) \(trace.id.suffix(4))"
     }
 
-    /// "Generating · Ownlight chat · Spark 1 · first token 0.58 s": the phase, where the
+    /// "Generating · Model Deck chat · Spark 1 · first token 0.58 s": the phase, where the
     /// request came from, the machine answering it, then what the phase has measured.
     /// A row already named by its source leaves the source to the title.
     private func inFlightDetail(_ trace: RequestTrace, named: Bool = false) -> String {
@@ -357,7 +361,7 @@ struct ActivityView: View {
                 DeckRule()
                 liveFacts(divider: trace != nil)
                 if let trace {
-                    NavigationLink { RequestDetailView(trace: trace) } label: {
+                    Button { store.openRequest(trace) } label: {
                         ActionRow(title: "Show body and reply", chevron: true)
                     }
                     .buttonStyle(.deckPressedRow)
@@ -444,11 +448,13 @@ struct ActivityView: View {
             } else {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { index, trace in
-                        NavigationLink { RequestDetailView(trace: trace) } label: {
+                        Button { store.openRequest(trace) } label: {
                             RequestRow(trace: trace, source: LiveMetrics.sourceLabel(trace.source),
                                        detail: requestDetail(trace), divider: index < shown.count - 1 || older)
                         }
-                        .buttonStyle(.deckPressedRow).accessibilityIdentifier("request-row-\(trace.id)")
+                        .buttonStyle(.deckPressedRow)
+                        .openedRow(pane == .list && store.shownRequest?.id == trace.id)
+                        .accessibilityIdentifier("request-row-\(trace.id)")
                     }
                     // Older pages stay reachable when a filter matches nothing on this one.
                     if older { loadOlder }
@@ -902,7 +908,7 @@ private struct RequestRow: View {
     }
 }
 
-private struct RequestDetailView: View {
+struct RequestDetailView: View {
     @Environment(DeckStore.self) private var store
     /// The row that opened this screen. The live feed replaces it while the request
     /// runs; a row from an earlier session only exists here.
@@ -996,6 +1002,7 @@ private struct RequestDetailView: View {
                 EmptyState(title: "Request no longer available", message: "This entry may have expired or been deleted. Return to Activity to see current requests.", symbol: "clock")
             }
         }
+        .keepsPlace(requestID)
         .background(DeckTheme.background).navigationTitle("Request details").navigationBarTitleDisplayMode(.inline)
         .deckNavigationBar()
         .task(id: requestID) { await followDetail() }
@@ -1165,7 +1172,7 @@ private struct APIConnectionView: View {
                     Text((store.fleet.modelMachineIDs(model).count > 1 ? "Runs across " : "Runs on ") + routeText)
                         .font(.deck(.subheadline, .semibold)).fixedSize(horizontal: false, vertical: true)
                     if routeLabels.count > 1 || store.fleet.modelMachineIDs(model).first != "head" {
-                        Text("This address serves every model: \(store.fleet.label("head"))’s guard admits each request, queues it, records it in Activity and forwards it to "
+                        Text("This address serves every model: \(store.fleet.label("head"))’s server admits each request, queues it, records it in Activity and forwards it to "
                              + (routeLabels.count > 1 ? (routeLabels.count == 2 ? "the runtime on both machines" : "the runtime on all \(routeLabels.count) machines") : routeText) + ".")
                             .font(.deck(.footnote)).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
                     }
@@ -1242,7 +1249,7 @@ private struct APIConnectionView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }.buttonStyle(.deckProminent).disabled(model == nil)
                 .accessibilityIdentifier("copy-curl")
-            Text("Saved model defaults apply when a request omits those settings. Requests appear in Activity and share the same machine guard.")
+            Text("Saved model defaults apply when a request omits those settings. Requests appear in Activity and share the same Model Deck server.")
                 .font(.deck(.footnote)).foregroundStyle(DeckTheme.faint).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
         }

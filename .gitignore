@@ -33,17 +33,16 @@ yarn-error.log*
 .vercel
 next-env.d.ts
 /dist/
-/.wrangler/
 /outputs/
 /work/
+/data/
 
-.dev.vars*
 .test-output/
 
 *.tsbuildinfo
 tests/ios/*.xcodeproj/
 
-!.dev.vars.example
+!.env.example
 
 # Local assistant configuration and design review captures
 .claude/

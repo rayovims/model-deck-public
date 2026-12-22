@@ -145,7 +145,7 @@ export function createDeckFixture() {
     hasHubToken: false,
     hasBraveKey: false,
     tuneCalls: 0,
-    apiBase: 'http://192.0.2.10:9292/v1',
+    apiBase: 'http://192.168.1.124:9292/v1',
     engines: [
       { id: 'llama.cpp', available: true, promptProgress: true },
       { id: 'vllm', available: true, promptProgress: true },
@@ -493,6 +493,56 @@ export function createDeckFixture() {
     state.activeRequests = 0;
     state.lanes[0].activeRequests = 0;
   }
+  const usageSettings = {
+    since: '2026-09-15',
+    timeZone: 'America/New_York',
+    electricityCentsPerKwh: null,
+    cloudModels: {},
+  };
+  function usageFigures(scale) {
+    return {
+      requests: 10 * scale,
+      inputTokens: 200000 * scale,
+      outputTokens: 4000 * scale,
+      cachedTokens: 150000 * scale,
+      cacheUnknownTokens: 0,
+      decodeTps: 40,
+      promptTps: 900,
+      cloudCost: null,
+      unpricedTokens: 204000 * scale,
+      energyKwh: 0.5 * scale,
+      energySeconds: 3600 * scale,
+      powerCost: null,
+    };
+  }
+  function usageReport() {
+    const period = (scale) => ({
+      ...usageFigures(scale),
+      byModel: [
+        {
+          model: profile.id,
+          name: profile.name,
+          cloudModel: usageSettings.cloudModels[profile.id] || null,
+          ...usageFigures(scale),
+        },
+      ],
+      byClient: [{ client: 'chat', ...usageFigures(scale) }],
+    });
+    return {
+      serverTime: clock(),
+      today: '2026-09-16',
+      settings: usageSettings,
+      prices: {},
+      pricesCheckedAt: null,
+      priceError: null,
+      wattsNow: 100,
+      periods: { today: period(1), since: period(2), all: period(2) },
+      days: [
+        { date: '2026-09-15', ...usageFigures(1) },
+        { date: '2026-09-16', ...usageFigures(1) },
+      ],
+    };
+  }
   async function route(route) {
     const req = route.request(),
       url = new URL(req.url()),
@@ -518,6 +568,15 @@ export function createDeckFixture() {
         503,
       );
     if (path === 'state') return reply({ ...state, serverTime: clock() });
+    if (path === 'usage') return reply(usageReport());
+    if (path === 'usage/settings' && method === 'PUT') {
+      const { cloudModels = {}, ...rest } = body;
+      Object.assign(usageSettings, rest);
+      for (const [model, cloud] of Object.entries(cloudModels))
+        if (cloud) usageSettings.cloudModels[model] = cloud;
+        else delete usageSettings.cloudModels[model];
+      return reply(usageReport());
+    }
     // Like the server, recovery refuses while requests run and otherwise
     // clears the quarantine and the maintenance flag.
     if (path === 'recovery/resume' && method === 'POST') {

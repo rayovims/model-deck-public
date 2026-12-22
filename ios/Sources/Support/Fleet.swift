@@ -4,13 +4,18 @@ enum MachineKind: String, Equatable, Sendable {
     case dgxSpark = "dgx-spark"
     case macStudio = "mac-studio"
     case windowsPC = "windows-pc"
+    case linuxPC = "linux-pc"
     case machine
+
+    /// A PC with NVIDIA cards, whose graphics memory is apart from the system's.
+    var isPC: Bool { self == .windowsPC || self == .linuxPC }
 
     var label: String {
         switch self {
         case .dgxSpark: return "DGX Spark"
         case .macStudio: return "Mac Studio"
         case .windowsPC: return "Windows PC"
+        case .linuxPC: return "Linux PC"
         case .machine: return ""
         }
     }
@@ -57,7 +62,7 @@ extension FleetMachine {
     /// reading. While it answers the reading says so; while it sleeps and sends
     /// its identity only, its kind does, so the label does not change with power.
     var gpuMemoryLeads: Bool {
-        guard online, let telemetry else { return kind == .windowsPC }
+        guard online, let telemetry else { return kind.isPC }
         return telemetry.gpuMemoryTotalGiB != nil
     }
 }
@@ -234,14 +239,14 @@ struct Fleet: Equatable, Sendable {
     }
 
     /// The guard builds an MLX profile on a Mac that holds the copy, an NInfer
-    /// profile on a Windows PC that holds it, a GGUF profile on Spark 1 or else on
-    /// a Mac or Windows PC that holds it, and every other profile on Spark 1.
+    /// profile on a PC that holds it, a GGUF profile on Spark 1 or else on
+    /// a Mac or PC that holds it, and every other profile on Spark 1.
     func profileMachine(_ artifact: Artifact) -> String? {
         if artifact.format == "mlx" { return artifact.destinations.first { machine($0)?.kind == .macStudio } }
-        if artifact.format == "ninfer" { return artifact.destinations.first { machine($0)?.kind == .windowsPC } }
+        if artifact.format == "ninfer" { return artifact.destinations.first { machine($0)?.kind.isPC == true } }
         if artifact.destinations.contains("head") { return "head" }
         return artifact.format == "gguf"
-            ? artifact.destinations.first { [.macStudio, .windowsPC].contains(machine($0)?.kind) } : nil
+            ? artifact.destinations.first { machine($0).map { $0.kind == .macStudio || $0.kind.isPC } == true } : nil
     }
 
     var sections: [FleetSection] {

@@ -3,13 +3,13 @@
 const { randomUUID } = require('node:crypto');
 
 function createBridge({ url, key, backends }, transport = fetch) {
-  const managed = (id) => backends.get(id)?.ownlightInstance;
+  const managed = (id) => backends.get(id)?.modelDeckInstance;
   function target(id, action) {
     const instance = managed(id);
     if (!instance || !/^[a-z0-9][a-z0-9-]{1,63}$/.test(instance))
-      throw new Error('Configure this backend’s Ownlight instance.');
+      throw new Error('Configure this backend’s Model Deck instance.');
     if (!url || !key)
-      throw new Error('Ownlight connection is not configured.');
+      throw new Error('Model Deck connection is not configured.');
     return `${url.replace(/\/+$/, '')}/images/instances/${instance}/${action}`;
   }
   function request(id, action, body = {}) {
@@ -55,7 +55,7 @@ function createBridge({ url, key, backends }, transport = fetch) {
       const body = await response.json().catch(() => ({}));
       throw new Error(
         body.error?.message ||
-          `Ownlight refused ${action} (${response.status}).`,
+          `Model Deck refused ${action} (${response.status}).`,
       );
     }
     return response.json();

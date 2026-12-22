@@ -1,6 +1,11 @@
 import type { DeckState, Disk, Engine, Lane, Machine } from './deck-types';
 
-export type MachineKind = 'dgx-spark' | 'mac-studio' | 'windows-pc' | 'machine';
+export type MachineKind =
+  | 'dgx-spark'
+  | 'mac-studio'
+  | 'windows-pc'
+  | 'linux-pc'
+  | 'machine';
 export type FleetMachine = {
   id: string;
   name: string;

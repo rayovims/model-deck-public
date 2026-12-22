@@ -1,10 +1,10 @@
-# Ownlight server
+# Model Deck server
 
 The backend the web client, the iOS app and the task orchestrator talk to. It
 runs on one Linux machine with systemd (the head) and drives the rest of the
 fleet over SSH:
 
-- the owner API, `/bridge/ownlight/*`, behind one bearer key;
+- the owner API, `/bridge/model-deck/*`, behind one bearer key;
 - the LAN gateway in front of each machine's llama-swap (and, optionally,
   the head's Ollama), where every request passes the same admission lanes as
   the owner's own chats;
@@ -13,41 +13,101 @@ fleet over SSH:
 
 ```
 server/
-  ownlight_server/   the package (python -m ownlight_server)
+  model_deck_server/   the package (python -m model_deck_server)
   helpers/            scripts the server copies nowhere itself: install them on the other machines
   deploy/             systemd user units, llama-swap and Ollama drop-ins, a Mac LaunchAgent
   tests/              unittest suite
-  config.example.json, catalog.example.json
+  config.example.json (one machine), config.fleet.example.json, catalog.example.json
 ```
 
 Python 3.11 or newer. Dependencies are pinned in `requirements.lock`.
 
 ## Running
 
+### ComfyUI and loaded inference models
+
+Starting an offline ComfyUI instance or submitting a generation checks the
+machine's managed inference runtimes while its admission lane is held.
+The Spark pair checks the head's llama-swap and configured Ollama; a standalone
+machine checks its own llama-swap. Any loaded model refuses the operation
+and asks the owner to unload it explicitly in Model Deck. An unreachable or
+malformed residency response also refuses. No model or partner process is
+unloaded, stopped or cleaned up implicitly.
+
+An already-online Start is a no-op; Stop and Free keep their existing queue
+checks. Failed or cancelled checks release admission and never submit a
+prompt. This is a managed-residency guard, not a guarantee that an arbitrary
+ComfyUI graph fits in memory or that unmanaged GPU processes are absent.
+`test_comfy_memory.py` exercises these paths with fake runtimes only.
+
+### Images in Anthropic Messages
+
+For a manually configured vision profile, first verify that the running
+backend accepts an image. Set `capabilities.vision` to `true` so that images
+in tool results reach the backend, and set `maxImages` to the supported
+per-request limit (1 to 64). Start with 1 if you have tested one image.
+A direct Chat Completions request bypasses this translation, so also test
+a direct Messages attachment and an image returned by a tool.
+
+A legacy profile with `maxImages` set to 0 disables images. Messages and
+token counting return HTTP 400 for a new image on that profile. Older
+images in conversation history can still be replaced with text so a
+follow-up without an image can proceed.
+
+On a manually configured backend that supports switching reasoning on and
+off, verify both settings and set `capabilities.thinking` to `true`. This
+lets Messages translate the client's request to disable thinking into the
+backend's supported field. Otherwise a short token budget can run out
+before the model produces visible text.
+
+### Desktop Ask chat on the LAN gateway
+
+`GET /model-deck/models` includes `features.ephemeralChat` and
+`features.loadUnloadChoice`, both true only with resident models enabled.
+Private desktop chat is refused in legacy mode because its runtime may
+implicitly load a model from a chat request. A desktop must see
+`ephemeralChat: true` before
+sending a private conversation. `POST /v1/chat/completions` with
+`X-Ownlight-Chat: ephemeral` keeps only live instrument metadata, without
+capturing prompts or answers and without saved request/detail rows, including
+when the request is rejected. Token
+usage still counts. The marker grants no admission privileges, is not sent
+upstream, and refuses a model that is no longer ready rather than loading it
+implicitly. The caller keeps its transcript in memory and drops it on Clear
+or window close.
+
+With resident models enabled, `POST /api/models/load/<id>` accepts an empty
+body or `{"unloadChoice":{"token":"...","models":["..."]}}`. It forwards
+only that choice to the same server admission as the owner UI. A 409
+`unload_required` retains the server's `memoryChoice`; clients show those
+numbers and names and return the token only after an explicit confirmation.
+The model comes from the URL, never from a body override. Existing token
+expiry, resident-snapshot checks and all other load refusals remain in force.
+
 ```sh
 cd server
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.lock
-OWNLIGHT_CONFIG=/path/to/config.json OWNLIGHT_API_KEY=... OWNLIGHT_DATA_KEY=... \
-  .venv/bin/python -m ownlight_server
+MODEL_DECK_CONFIG=/path/to/config.json MODEL_DECK_API_KEY=... MODEL_DECK_DATA_KEY=... \
+  .venv/bin/python -m model_deck_server
 ```
 
-`deploy/ownlight-server.service` runs the same thing as a user unit. It
-expects the repository at `~/src/ownlight`, the configuration at
-`~/.config/ownlight/config.json` and the secrets in
-`~/.config/ownlight/server.env` (mode 0600, see `deploy/server.env.example`);
-edit the paths if yours differ. `deploy/ownlight-recover.{service,timer}`
+`deploy/model-deck-server.service` runs the same thing as a user unit. It
+expects the repository at `~/src/model-deck`, the configuration at
+`~/.config/model-deck/config.json` and the secrets in
+`~/.config/model-deck/server.env` (mode 0600, see `deploy/server.env.example`);
+edit the paths if yours differ. `deploy/model-deck-recover.{service,timer}`
 reload the models the fleet was serving after the head loses power.
 
 llama-swap must listen on loopback only, so the gateway is the only way in:
-`deploy/llama-swap.service.d/ownlight.conf` moves it to `127.0.0.1:9293` and
-adds Ownlight's profile folder. If the gateway also fronts Ollama,
-`deploy/ollama.service.d/ownlight.conf` moves Ollama to `127.0.0.1:11435`.
+`deploy/llama-swap.service.d/model-deck.conf` moves it to `127.0.0.1:9293` and
+adds Model Deck's profile folder. If the gateway also fronts Ollama,
+`deploy/ollama.service.d/model-deck.conf` moves Ollama to `127.0.0.1:11435`.
 
 ### Other machines
 
-Copy the helpers into `~/ownlight/` on each machine, beside the login folder
-on a Mac or the partner Spark, under `home` + `/ownlight/` on Windows:
+Copy the helpers into `~/model-deck/` on each machine, beside the login folder
+on a Mac or the partner Spark, under `home` + `/model-deck/` on Windows:
 
 | Machine       | Files                                                                             |
 | ------------- | --------------------------------------------------------------------------------- |
@@ -58,16 +118,31 @@ on a Mac or the partner Spark, under `home` + `/ownlight/` on Windows:
 The head reaches each machine with `ssh -oBatchMode=yes user@host`, so the
 service user needs key-based access to every `ssh` in the configuration.
 
+Keep the Mac helper in sync with the head. It checks ready models' local
+ports even with the dashboard closed. After two consecutive refusals, the
+head reserves the idle Mac and checks once more before clearing that
+profile's stale llama-swap entry. Timeouts, active requests, and an
+unreachable helper leave the entry alone. This check never restarts a
+runtime or reloads weights.
+
 ## Environment
 
 Secrets come from the environment only.
 
 | Variable               |                                                                                                                                                                                                                                                                  |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OWNLIGHT_CONFIG`      | Path of the configuration file (or `--config`).                                                                                                                                                                                                                  |
-| `OWNLIGHT_API_KEY`     | Bearer key for `/bridge/ownlight/*`, at least 32 characters. The web client's `OWNLIGHT_BRIDGE_KEY` and the orchestrator's `OWNLIGHT_API_KEY` hold the same value.                                                                                               |
-| `OWNLIGHT_DATA_KEY`    | Fernet key that seals chats, request details and the Hugging Face and Brave tokens in the state directory. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Losing it makes those rows unreadable. |
-| `OWNLIGHT_ALERT_TOKEN` | Optional bearer token for `alertUrl`.                                                                                                                                                                                                                            |
+| `MODEL_DECK_CONFIG`      | Path of the configuration file (or `--config`).                                                                                                                                                                                                                  |
+| `MODEL_DECK_API_KEY`     | Bearer key for `/bridge/model-deck/*`, at least 32 characters. The web client's `MODEL_DECK_BRIDGE_KEY` and the orchestrator's `MODEL_DECK_API_KEY` hold the same value.                                                                                               |
+| `MODEL_DECK_DATA_KEY`    | Fernet key that seals chats, request details and the Hugging Face and Brave tokens in the state directory. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Losing it makes those rows unreadable. |
+| `MODEL_DECK_ALERT_TOKEN` | Optional bearer token for `alertUrl`.                                                                                                                                                                                                                            |
+| `MODEL_DECK_STREAM_PROGRESS_MODELS` | Optional comma-separated exact profile IDs for custom runtimes with Chat Completions `return_progress` support. Defaults to empty. |
+
+Enable this only after the engine reports a cumulative `prompt_progress`
+object with `total`, `cache` and `processed` token counts. The last count
+includes the cached prefix. The gateway forwards validated progress in
+Messages pings and Responses in-progress events. Ordinary Chat Completions
+clients keep their existing stream unless they explicitly request progress.
+This setting replaces the vLLM scheduler estimate for the listed profiles.
 
 ## Configuration
 
@@ -81,7 +156,7 @@ One JSON file with `server`, `machines` and `groups`; see
 | `api`             | `{"host": "127.0.0.1", "port": 9410}` | The owner API listener. Keep it on loopback and put a tunnel or reverse proxy in front.                                                                              |
 | `gateway`         | `{"host": "0.0.0.0", "port": 9292}`   | The LAN gateway to llama-swap. No key.                                                                                                                               |
 | `ollamaGateway`   | `null`                                | The LAN gateway to the head's Ollama, such as `{"host": "0.0.0.0", "port": 11434}`. Used only when the head has an `ollamaUrl`.                                      |
-| `stateDir`        | required                              | Absolute folder for `guard.sqlite` (settings, audit, load times), `ownlight.sqlite` and `fleet-recover.json`.                                                        |
+| `stateDir`        | required                              | Absolute folder for `guard.sqlite` (settings, audit, load times), `model-deck.sqlite` and `fleet-recover.json`.                                                        |
 | `publicApiBase`   | required                              | The OpenAI-compatible base URL clients on the LAN use, shown in exports, such as `http://192.0.2.10:9292/v1`.                                                        |
 | `alertUrl`        | `null`                                | An ntfy topic URL for operational alerts (quarantine, slow memory release, start and stop).                                                                          |
 | `orchestratorUrl` | `null`                                | The task orchestrator's origin, such as `http://127.0.0.1:9460`. `null` answers `orchestration/*` with 503.                                                          |
@@ -94,26 +169,39 @@ One JSON file with `server`, `machines` and `groups`; see
 
 Every entry has `id` (lowercase letters, digits and hyphens; profiles and
 copies store it, so it never changes), `name`, `label`, `kind` (`dgx-spark`,
-`mac-studio`, `windows-pc`) and `role`:
+`linux-pc`, `mac-studio`, `windows-pc`) and `role`:
 
 - **`head`**: the one machine with id `head`, where this server runs. Optional:
   `swapUrl` (`http://127.0.0.1:9293`), `ollamaUrl` (`null`), `models`
-  (`~/models/ownlight`), `llamaServer` (`~/llama.cpp/build/bin/llama-server`),
+  (`~/models/model-deck`), `llamaServer` (`~/llama.cpp/build/bin/llama-server`),
   `llamaSwap` (`binary` `~/llama-swap/llama-swap`, `config`
-  `~/llama-swap/config.yaml`, `profilesDir` `~/ownlight/profiles`, `unit`
+  `~/llama-swap/config.yaml`, `profilesDir` `~/model-deck/profiles`, `unit`
   `llama-swap.service`), `vllmImage` (`null` turns vLLM profiles off; pin it by
   digest), `storageHome` (`~`, where older model folders are inventoried) and
   `memory` in GiB: `totalGiB` 121, `budgetGiB` 112 (the most a head profile may
   claim), `weightsMaxGiB` 105 (the largest single-Spark download),
   `defaultModelGiB` 90 (assumed for a profile without an estimate) and
-  `idleMinAvailableGiB` 96 (free memory that means an unload has settled). The
-  defaults are a DGX Spark's.
+  `idleMinAvailableGiB` 96 (free memory that means an unload has settled). Those
+  are a DGX Spark's; a smaller head defaults to the same shares of its own
+  memory. A `linux-pc` head counts the graphics memory `nvidia-smi` reports.
 - **`partner`**: at most one second Spark, `ssh` only. It runs the head's pair
   runtimes and has no llama-swap of its own.
 - **`standalone`**: a Mac Studio or a Windows PC with its own llama-swap. Needs
   `ssh`, `swapUrl`, `python` and `home`; optional `models`
-  (`home/models/ownlight`), `memory` (`budgetGiB`, 240 for a Mac) and, on a
+  (`home/models/model-deck`), `memory` (`budgetGiB`, 240 for a Mac) and, on a
   Windows PC, `power` (`mac`, `broadcast`) for Wake-on-LAN and sleep.
+  A Mac can set `mlxServe` to `{"binary": "/opt/mlx-serve/v26.9.6/mlx-serve", "mtp": true}`
+  to make native mlx-serve available alongside `mlx_vlm.server`.
+  Install the pinned binary with its bundled libraries on that Mac first.
+  `mtp` defaults to false; enable it for a checkpoint with a compatible draft
+  head. Python still runs the machine helpers. Profiles keep their model IDs,
+  context limits, parallel request settings and Model Deck residency controls.
+  Existing profiles keep their runtime. A snapshot with `ngram_table.bin`
+  selects mlx-serve automatically; other compatible MLX snapshots can select
+  `"mlxRuntime": "mlx-serve"` through `POST models/configure`. The choice stays
+  with the profile when its settings change. After changing the machine
+  configuration, drain and restart the server. Creating or updating a profile
+  unloads models on that Mac; get the owner's agreement first.
 
 `groups` names the Spark pair: `{"id", "name", "label", "members": ["head", "<partner id>"]}`.
 
@@ -139,7 +227,7 @@ a DGX Spark to the head and then the partner.
 
 The qualified models llama-swap's own configuration serves, with what Model
 Deck needs to know about them; see `catalog.example.json`. Models llama-swap
-lists without a catalog entry or a Ownlight profile are not offered.
+lists without a catalog entry or a Model Deck profile are not offered.
 
 `models` maps each llama-swap model id to:
 
@@ -151,7 +239,7 @@ lists without a catalog entry or a Ownlight profile are not offered.
 | `thinkingKey`              | `enable_thinking` (default) or `thinking`: the template argument for the thinking switch.                                                                                                                                                  |
 | `reasoning`                | `template` (default) or `top-level` when the runtime reads effort and thinking as request fields.                                                                                                                                          |
 | `tools`, `vision`          | Whether chat offers tools and image attachments.                                                                                                                                                                                           |
-| `contextEditable`          | The launcher is a plain `llama-server` command whose `-c` Ownlight may copy into a personal profile with another context.                                                                                                                  |
+| `contextEditable`          | The launcher is a plain `llama-server` command whose `-c` Model Deck may copy into a personal profile with another context.                                                                                                                  |
 | `memoryReserveGiB`         | Free memory this model must leave on its machine, instead of the 4 GiB default.                                                                                                                                                            |
 | `storage`                  | For a custom launcher: `paths` (relative to the head's `storageHome`) that storage cleanup must never offer, and the `launcherSha256` they are protected under.                                                                            |
 
@@ -161,12 +249,15 @@ lists without a catalog entry or a Ownlight profile are not offered.
 `maxImages`, `memoryFraction`, `acceptedFractions` and `memoryGiB`.
 
 `ninferArtifacts` maps an NInfer file's SHA-256 to `file`, `name`, `draft`
-(`none` for MTP only) and `effortLevels`.
+(`none` for MTP only) and `effortLevels`. NInfer's Qwen templates take only
+`low`, `medium` and `xhigh` (Qwen3.8-27B lists all three, Qwen3.6 none); the
+server refuses to start with any other level, because the template would
+refuse every request that names it.
 
 ## Routes
 
-Everything under `/bridge/ownlight/` on the API listener, with
-`Authorization: Bearer $OWNLIGHT_API_KEY`. The web client's
+Everything under `/bridge/model-deck/` on the API listener, with
+`Authorization: Bearer $MODEL_DECK_API_KEY`. The web client's
 `lib/proxy-policy.ts` lists the ones it forwards. `studio/*` forwards Duet
 Studio’s projects (`GET studio/projects`, `GET studio/projects/<name>`,
 `POST studio/projects/<name>/run`), its job (`GET studio/job`,
@@ -177,6 +268,14 @@ Studio links in its JSON are rewritten to those paths. `POST recovery/resume` cl
 a quarantine: after a cleanup fails, model changes and inference stay locked
 (`state.locked`) until every machine has been unloaded and the head's memory
 has settled.
+
+`GET usage` reports the usage ledger: tokens read, cached and written per day,
+model and app, chats included as hourly sums with nothing that names a chat;
+the head pair's GPU energy from nvidia-smi; and what the same tokens would cost
+on OpenRouter. `PUT usage/settings` takes `since` (YYYY-MM-DD), `timeZone`,
+`electricityCentsPerKwh` and `cloudModels` (local model id to OpenRouter id,
+null to remove). Only a model given an OpenRouter id makes the server call
+`openrouter.ai`, once a day, for that model's public price list.
 
 ## Tests
 

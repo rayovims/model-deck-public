@@ -271,7 +271,7 @@ try {
     add.getByText(/absolute Windows path with forward slashes/),
   ).toBeVisible();
   await home.fill('C:/Users/owner');
-  await field('Model storage folder').fill('D:/ownlight/models');
+  await field('Model storage folder').fill('D:/model-deck/models');
   await field('Wake-on-LAN MAC address').fill('00-00-5E-00-53-01');
   await field('Network broadcast address').fill('192.168.1.255');
   await expect(copy).toBeVisible();
@@ -285,7 +285,7 @@ try {
     swapUrl: 'http://mac-studio.local:9293',
     python: 'C:/Users/owner/AppData/Local/Programs/Python/Python312/python.exe',
     home: 'C:/Users/owner',
-    models: 'D:/ownlight/models',
+    models: 'D:/model-deck/models',
     power: { mac: '00:00:5e:00:53:01', broadcast: '192.168.1.255' },
   });
   console.log(

@@ -5,3 +5,4 @@ cryptography>=46,<49
 PyYAML>=6.0.2,<7
 Jinja2>=3.1.6,<4
 Pillow>=11.3,<13
+zstandard>=0.23,<1

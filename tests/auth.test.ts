@@ -1,7 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { authReturnTo } from '../lib/auth-paths';
 import {
@@ -10,7 +8,7 @@ import {
   tokenHash,
   type AuthSettings,
 } from '../lib/auth-service';
-import { platformUser } from '../lib/platform-identity';
+import { openAuthDatabase } from '../lib/auth-database';
 
 const origin = 'https://models.example';
 const owner = 'owner@gmail.com';
@@ -26,42 +24,15 @@ function cookie(response: Response, name = 'session') {
   return (
     response.headers
       .getSetCookie()
-      .find((value) => value.startsWith('__Host-ownlight_' + name + '='))
+      .find((value) => value.startsWith('__Host-model_deck_' + name + '='))
       ?.split(';')[0] || ''
   );
 }
 function fixture(overrides: Partial<AuthSettings> = {}) {
-  const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(
-    readFileSync(
-      new URL('../drizzle/0000_classy_fixer.sql', import.meta.url),
-      'utf8',
-    ),
-  );
-  const db = {
-    prepare(sql: string) {
-      return {
-        bind(...values: (string | number)[]) {
-          return {
-            async run() {
-              return {
-                meta: {
-                  changes: Number(sqlite.prepare(sql).run(...values).changes),
-                },
-              };
-            },
-            async first() {
-              const row = sqlite.prepare(sql).get(...values);
-              return row ? { ...row } : null;
-            },
-          };
-        },
-      };
-    },
-  } as unknown as D1Database;
+  const sqlite = openAuthDatabase(':memory:');
   const mail: { to: string[]; subject: string; text: string }[] = [];
   const auth = createAuth({
-    db,
+    db: sqlite,
     owner,
     origin,
     resendKey: 'test-key',
@@ -92,8 +63,6 @@ void test('return paths stay on the app and cannot loop through auth', () => {
     '/%2f%2fevil.example',
     '/api/deck/state',
     '/sign-in/confirm',
-    '/callback',
-    '/signin-with-chatgpt',
     '/%0d%0aLocation:evil',
     '/%',
   ])
@@ -172,7 +141,7 @@ void test('expired links, expired sessions and changed owners fail closed', asyn
     .run(await tokenHash(raw), owner, stamp() - 1);
   assert.equal(
     await f.auth.identity(
-      request('options', undefined, '__Host-ownlight_session=' + raw),
+      request('options', undefined, '__Host-model_deck_session=' + raw),
     ),
     null,
   );
@@ -181,7 +150,7 @@ void test('expired links, expired sessions and changed owners fail closed', asyn
     .run('old-owner@gmail.com', stamp() + 100);
   assert.equal(
     await f.auth.identity(
-      request('options', undefined, '__Host-ownlight_session=' + raw),
+      request('options', undefined, '__Host-model_deck_session=' + raw),
     ),
     null,
   );
@@ -195,7 +164,7 @@ void test('expired links, expired sessions and changed owners fail closed', asyn
 });
 void test('CSRF, body limits, and atomic email rate limits are enforced', async () => {
   const f = fixture();
-  for (const path of ['magic-link', 'verify', 'logout', 'chatgpt']) {
+  for (const path of ['magic-link', 'verify', 'logout']) {
     assert.equal(
       (await f.call(path, {}, '', { origin: 'https://evil.example' })).status,
       403,
@@ -243,18 +212,18 @@ void test('unconfigured providers are unavailable and cookies cannot forge an id
   assert.equal((await f.call('magic-link', { email: owner })).status, 503);
   assert.equal((await f.call('google/start')).status, 503);
   assert.equal(
-    (await f.call('chatgpt', { returnTo: '//evil.example' })).status,
-    404,
-  );
-  assert.equal(
     await f.auth.identity(
-      request('options', undefined, '__Host-ownlight_session=owner@gmail.com'),
+      request(
+        'options',
+        undefined,
+        '__Host-model_deck_session=owner@gmail.com',
+      ),
     ),
     null,
   );
   assert.equal(
     cookieValue(
-      request('options', undefined, 'ownlight_session=' + 'a'.repeat(64)),
+      request('options', undefined, 'model_deck_session=' + 'a'.repeat(64)),
       'session',
     ),
     '',
@@ -380,25 +349,6 @@ void test('Google validates real signed JWTs and admits only the verified owner'
     }
   }
 });
-void test('platform identity headers count only when Sites is trusted', () => {
-  const forged = new Headers({
-    'oai-authenticated-user-id': 'user-1',
-    'oai-authenticated-user-email': owner,
-    'oai-authenticated-user-full-name': 'Ray%20O',
-    'oai-authenticated-user-full-name-encoding': 'percent-encoded-utf-8',
-  });
-  assert.equal(platformUser(forged, false), null);
-  assert.deepEqual(platformUser(forged, true), {
-    userId: 'user-1',
-    displayName: 'Ray O',
-    email: owner,
-    fullName: 'Ray O',
-  });
-  assert.equal(
-    platformUser(new Headers({ 'oai-authenticated-user-email': owner }), true),
-    null,
-  );
-});
 void test('a loopback IPv6 preview origin is accepted', async () => {
   const f = fixture({ origin: 'http://[::1]:4310' });
   const options = await f.auth.handle(
@@ -413,53 +363,23 @@ void test('a loopback IPv6 preview origin is accepted', async () => {
   });
 });
 
-void test('ChatGPT sign-in and sign-out go through Sites only when it is trusted', async () => {
-  const sites = fixture({ chatgpt: true });
-  const chatgpt = await sites.call('chatgpt', { returnTo: '//evil.example' });
-  assert.equal(chatgpt.status, 200);
-  assert.deepEqual(await chatgpt.json(), {
-    redirect: '/signin-with-chatgpt?return_to=%2F',
-  });
-  assert.deepEqual(await (await sites.call('logout', {})).json(), {
-    redirect: '/signout-with-chatgpt?return_to=%2Fsign-in',
+void test('signing out returns to the sign-in page', async () => {
+  const f = fixture();
+  assert.deepEqual(await (await f.call('logout', {})).json(), {
+    redirect: '/sign-in',
   });
 });
 
-void test('renaming cookies preserves old sessions without overriding Ownlight cookies', () => {
-  assert.equal(
-    cookieValue(
-      request('options', undefined, '__Host-talos_session=previous'),
-      'session',
-    ),
-    'previous',
-  );
-  assert.equal(
-    cookieValue(
-      request(
-        'options',
-        undefined,
-        '__Host-talos_session=previous; __Host-ownlight_session=current',
-      ),
-      'session',
-    ),
-    'current',
-  );
-  assert.equal(
-    cookieValue(
-      request(
-        'options',
-        undefined,
-        '__Host-talos_session=previous; __Host-ownlight_session=',
-      ),
-      'session',
-    ),
-    '',
-  );
-  assert.equal(
-    cookieValue(
-      request('options', undefined, '__Host-talos_signed_out=1'),
-      'signed_out',
-    ),
-    '1',
-  );
+void test('one address cannot use up the shared limit and lock the owner out', async () => {
+  const f = fixture();
+  const from = (ip: string) =>
+    f.call('magic-link', { email: 'stranger@example.com' }, '', {
+      'cf-connecting-ip': ip,
+    });
+  for (let attempt = 0; attempt < 150; attempt++) await from('192.0.2.1');
+  const sent = await f.call('magic-link', { email: owner }, '', {
+    'cf-connecting-ip': '192.0.2.2',
+  });
+  assert.equal(sent.status, 200);
+  assert.equal(f.mail.length, 1);
 });

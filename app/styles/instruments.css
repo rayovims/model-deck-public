@@ -336,15 +336,6 @@
     width: 28px;
     height: 28px;
   }
-  .brand-mark-body {
-    fill: var(--text);
-  }
-  .brand-mark-signal {
-    fill: var(--signal);
-  }
-  .brand-mark-tick {
-    fill: var(--tick);
-  }
 
   @media (max-width: 800px),
     (hover: none) and (pointer: coarse) and (max-height: 600px) {

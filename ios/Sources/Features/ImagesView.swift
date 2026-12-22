@@ -4,6 +4,7 @@ import PhotosUI
 struct ImagesView: View {
     @Environment(DeckStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.deckSplit) private var split
     @State private var index: ImageIndex?
     @State private var problem: String?
     @State private var instanceID = ""
@@ -42,7 +43,39 @@ struct ImagesView: View {
     private var chosen: String { choices.contains { $0.id == model } ? model : choices.first?.id ?? "" }
     private var seedValid: Bool { seed.isEmpty || (Int(seed).map { (0...4_294_967_295).contains($0) } ?? false) }
 
+    /// In a split, the form in the list's pane and what it made in the other. Alone, one scroll.
     var body: some View {
+        switch split {
+        case .none: controls
+        case .beside(let list, let detail):
+            HStack(spacing: detail - list) {
+                controls.frame(width: list)
+                results
+            }
+        case .stacked(let detail, let list):
+            VStack(spacing: list - detail) {
+                results.frame(height: detail)
+                controls
+            }
+        }
+    }
+
+    private var results: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if let index {
+                    history(index.jobs)
+                    storage(index.storage ?? [])
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 40)
+            .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background(DeckTheme.background)
+        .accessibilityIdentifier("images-results")
+    }
+
+    private var controls: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -50,14 +83,16 @@ struct ImagesView: View {
                     if let problem { TaskProblemLine(problem) }
                     if let index {
                         form
-                        history(index.jobs)
-                        storage(index.storage ?? [])
+                        if split == .none {
+                            history(index.jobs)
+                            storage(index.storage ?? [])
+                        }
                         instances(index.instances)
                     } else if problem == nil {
                         ProgressView("Detecting ComfyUI instances")
                     }
                 }
-                .padding(.horizontal, 16).padding(.bottom, 40)
+                .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 40)
                 .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("images-scroll")
@@ -222,6 +257,7 @@ struct ImagesView: View {
                 ScreenSection("Storage on " + store.fleet.label(row.machine), detail: "Disk usage")
                 ForEach(row.groups, id: \.name) { group in
                     LabeledContent(group.name, value: "\(DeckFormat.bytes(group.bytes)) in \(group.files) files")
+                        .font(.deck(.callout))
                 }
                 Text("File sizes measured \(Date(timeIntervalSince1970: row.checkedAt).formatted(date: .omitted, time: .shortened)). Shared folders appear once. Nested links are excluded.")
                     .font(.deck(.footnote)).foregroundStyle(DeckTheme.muted)

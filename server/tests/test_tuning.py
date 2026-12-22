@@ -2,8 +2,8 @@ import asyncio
 import unittest
 from unittest.mock import patch
 import support
-from ownlight_server import tuning as deck_tuning
-from ownlight_server.tuning import (ACTIVATION_GIB, GIB, RUNTIME_SHARE, bounds, clamp, fleet_memory_gib,
+from model_deck_server import tuning as deck_tuning
+from model_deck_server.tuning import (ACTIVATION_GIB, GIB, RUNTIME_SHARE, bounds, clamp, fleet_memory_gib,
                          kv_bytes_per_token, recommend, shape_from_config, shape_from_gguf)
 
 # Qwen3.8-scale attention: 64 layers, 8 key/value heads, 128-wide heads.

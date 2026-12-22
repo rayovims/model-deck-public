@@ -1,64 +1,28 @@
 {
   "models": {
     "gpt-oss-120b": {
-      "profile": {
-        "context": 131072,
-        "nodes": 1,
-        "concurrency": 1,
-        "format": "MXFP4",
-        "ttl": 900,
-        "memoryGiB": 80,
-        "typicalLoadSeconds": 126
-      },
+      "profile": {"context": 131072, "nodes": 1, "concurrency": 1, "format": "MXFP4", "ttl": 900, "memoryGiB": 80, "typicalLoadSeconds": 126},
       "effortLevels": ["low", "medium", "high"],
       "tools": true,
       "contextEditable": true
     },
     "qwen3-coder-next": {
-      "profile": {
-        "context": 131072,
-        "nodes": 1,
-        "concurrency": 1,
-        "format": "Q8_0",
-        "ttl": 900,
-        "memoryGiB": 95,
-        "typicalLoadSeconds": 266
-      },
+      "profile": {"context": 131072, "nodes": 1, "concurrency": 1, "format": "Q8_0", "ttl": 900, "memoryGiB": 95, "typicalLoadSeconds": 266},
       "tools": true,
       "contextEditable": true
     },
     "large-model-tp2": {
-      "profile": {
-        "context": 262144,
-        "nodes": 2,
-        "concurrency": 2,
-        "format": "FP8",
-        "ttl": 900,
-        "memoryGiB": 105,
-        "typicalLoadSeconds": 600
-      },
+      "profile": {"context": 262144, "nodes": 2, "concurrency": 2, "format": "FP8", "ttl": 900, "memoryGiB": 105, "typicalLoadSeconds": 600},
       "engine": "vllm",
       "effortLevels": ["low", "high"],
       "thinking": true,
       "thinkingKey": "thinking",
       "tools": true,
-      "storage": {
-        "paths": ["models/large-model-tp2"],
-        "launcherSha256": "0000000000000000000000000000000000000000000000000000000000000000"
-      }
+      "storage": {"paths": ["models/large-model-tp2"], "launcherSha256": "0000000000000000000000000000000000000000000000000000000000000000"}
     },
     "large-model-tp2-fast": {
-      "profile": {
-        "context": 262144,
-        "nodes": 2,
-        "concurrency": 1,
-        "format": "FP8",
-        "ttl": 0,
-        "memoryGiB": 105,
-        "typicalLoadSeconds": 600,
-        "diagnostic": true,
-        "sourceModel": "large-model-tp2"
-      }
+      "profile": {"context": 262144, "nodes": 2, "concurrency": 1, "format": "FP8", "ttl": 0, "memoryGiB": 105, "typicalLoadSeconds": 600,
+                  "diagnostic": true, "sourceModel": "large-model-tp2"}
     }
   },
   "recipes": {},

@@ -81,7 +81,7 @@ struct StudioRunSheet: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
-                            .tint(DeckTheme.accent)
+                            .toggleStyle(DeckToggleStyle())
                             .frame(minHeight: 44)
                             .accessibilityIdentifier("studio-run-step-\(step.rawValue)")
                         }
@@ -159,7 +159,7 @@ struct StudioRunSheet: View {
             Toggle(isOn: $everyShot) {
                 Text("Every shot").font(.deck(.body)).foregroundStyle(DeckTheme.text)
             }
-            .tint(DeckTheme.accent)
+            .toggleStyle(DeckToggleStyle())
             .accessibilityIdentifier("studio-run-every-shot")
             if !everyShot {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 8)], spacing: 8) {

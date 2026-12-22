@@ -1,7 +1,7 @@
 import { activeStatus, elapsed, labelStatus, rate, tokens } from './deck-api';
 import type { RequestTrace, RuntimeCounters } from './deck-types';
 
-// The server writes ownlight, gateway and personal. Older state directories
+// The server writes model-deck, gateway and personal. Older state directories
 // may still hold traces from other sources.
 export function sourceLabel(source: string, app: string) {
   return source === 'ownlight' || source === 'model-deck'

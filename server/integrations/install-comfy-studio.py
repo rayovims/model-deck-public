@@ -21,9 +21,9 @@ def replace(old, new, count=1):
     text = text.replace(old, new)
 
 replace("const BACKENDS = new Map(normalizeBackends(CONFIG).map((b) => [b.id, b]));", """const BACKENDS = new Map(normalizeBackends(CONFIG).map((b) => [b.id, b]));
-const deckBridge = require('./lib/ownlight.cjs').createBridge({
-  url: process.env.OWNLIGHT_URL,
-  key: process.env.OWNLIGHT_API_KEY,
+const deckBridge = require('./lib/model-deck.cjs').createBridge({
+  url: process.env.MODEL_DECK_URL,
+  key: process.env.MODEL_DECK_API_KEY,
   backends: BACKENDS,
 });""")
 replace("async function fetchWithTimeout(url, opts = {}, ms = 2000) {", """async function fetchWithTimeout(url, opts = {}, ms = 2000) {
@@ -36,7 +36,7 @@ replace("function bringUpRemote(backend) {", """function bringUpRemote(backend) 
     const pending = (async () => {
       try {
         if (!(await ping(backend.comfyUrl))) {
-          setBackendState(backend.id, 'starting', 'Starting through Ownlight');
+          setBackendState(backend.id, 'starting', 'Starting through Model Deck');
           await deckBridge.control(backend.id, 'start');
         }
         const deadline = Date.now() + 180000;
@@ -48,7 +48,7 @@ replace("function bringUpRemote(backend) {", """function bringUpRemote(backend) 
           }
           await sleep(3000);
         }
-        throw new Error('ComfyUI did not become reachable. Check Images in Ownlight.');
+        throw new Error('ComfyUI did not become reachable. Check Images in Model Deck.');
       } catch (error) {
         setBackendState(backend.id, 'error', error.message);
         return false;
@@ -82,14 +82,14 @@ app.post(['/api/comfy/start', '/api/comfy/stop', '/api/comfy/restart'], async (r
       await waitComfyDown(backendBaseUrl(backend), 20000);
       await deckBridge.control(backend, 'start');
     } else { await deckBridge.control(backend, action); }
-    res.json({ ok: true, managedBy: 'Ownlight' });
+    res.json({ ok: true, managedBy: 'Model Deck' });
   } catch (error) { res.status(409).json({ error: error.message }); }
 });
 
 app.post('/api/comfy/start', async (req, res) => {""")
 
-backup = source.with_name("server.js.before-ownlight-" + str(int(time.time())))
+backup = source.with_name("server.js.before-model-deck-" + str(int(time.time())))
 shutil.copy2(source, backup)
-shutil.copy2(Path(__file__).with_name("comfy-studio-deck.cjs"), root / "lib" / "ownlight.cjs")
+shutil.copy2(Path(__file__).with_name("comfy-studio-deck.cjs"), root / "lib" / "model-deck.cjs")
 source.write_text(text)
 print("Installed adapter; previous source preserved at", backup)

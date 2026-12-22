@@ -1,28 +1,128 @@
-"""Shared fixtures: a configured server module over a temporary state directory, and a small catalog."""
+"""Shared fixtures: a configured server module over a temporary state directory, and a small catalog.
+
+Importing it also guards the whole run: see "The run never signals a process it did not start" below. Every test
+module imports it."""
 import asyncio
+import errno
 import json
+import os
+import re
+import subprocess
 import sys
 import tempfile
+import weakref
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'helpers'))
 
+# ---------- The run never signals a process it did not start ----------
+# Two tests once let the server's orphan cleanup read the host's real process table, so on a Spark the suite could
+# SIGKILL real llama-server processes (board #132). The server's reads of the host are faked further down; this audit
+# hook is the backstop. It refuses os.kill and os.killpg aimed at any process this run did not start (signal 0, which
+# only asks whether a process exists, passes), and it refuses to run a program that signals or stops processes or
+# services. A refusal raises PermissionError at the call, is printed and is kept in REFUSED.
+
+STARTED = weakref.WeakValueDictionary()  # pid -> the Popen of each process this run started
+REFUSED = []  # (event, what was refused)
+SIGNALLERS = {'kill', 'pkill', 'killall', 'skill', 'taskkill', 'tskill', 'systemctl', 'launchctl', 'osascript', 'docker',
+              'podman', 'sudo', 'doas', 'shutdown', 'reboot', 'poweroff', 'halt', 'pmset', 'rundll32'}
+SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'fish', 'cmd', 'powershell', 'pwsh'}
+WATCHED = frozenset({'os.kill', 'os.killpg', 'subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn'})
+
+_popen_init = subprocess.Popen.__init__
+
+
+def _recording_popen_init(self, *args, **kwargs):
+    _popen_init(self, *args, **kwargs)
+    STARTED[self.pid] = self
+
+
+subprocess.Popen.__init__ = _recording_popen_init
+
+
+def started_here(pid):
+    """Whether pid is a process this run started and has not reaped yet, so its number still names it."""
+    child = STARTED.get(pid)
+    if child is None or child.returncode is not None:
+        return False
+    if hasattr(os, 'waitid'):  # Linux asks the kernel too; WNOWAIT leaves the exit status to the child's owner.
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            return False
+    return True
+
+
+def text(word):
+    return os.fsdecode(word) if isinstance(word, (bytes, os.PathLike)) else str(word)
+
+
+def program(word):
+    return text(word).replace('\\', '/').rsplit('/', 1)[-1].lower().removesuffix('.exe')
+
+
+def signaller(executable, argv):
+    """The program in a command that signals or stops processes, if any. A command line (a string, or what a shell
+    is given to run) is read word by word."""
+    lines = []
+    if isinstance(argv, (str, bytes)):
+        lines, argv = [argv], []
+    argv = [argv] if isinstance(argv, os.PathLike) else list(argv or ())
+    names = [program(word) for word in (executable, *argv[:1]) if word is not None]
+    if any(name in SHELLS for name in names):
+        lines += argv[1:]
+    names += [program(token) for line in lines for token in re.split(r'[\s;&|()`"\']+', text(line)) if token]
+    return next((name for name in names if name in SIGNALLERS), None)
+
+
+def refuse(event, what):
+    REFUSED.append((event, what))
+    message = f'The test run refused {event} ({what}): a test may only signal the processes it started (tests/support.py).'
+    print(message, file=sys.stderr, flush=True)
+    raise PermissionError(errno.EPERM, message)
+
+
+def guard(event, args):
+    if event not in WATCHED:
+        return
+    if event in ('os.kill', 'os.killpg'):
+        target, number = args
+        if number != 0 and not started_here(target):
+            refuse(event, f'process {target}, signal {number}')
+        return
+    if event == 'os.system':
+        command = ('sh', ['sh', '-c', args[0]])
+    elif event == 'os.spawn':
+        command = (args[1], args[2])
+    else:  # subprocess.Popen, os.exec and os.posix_spawn name the program, then its arguments
+        command = (args[0], args[1])
+    name = signaller(*command)
+    if name:
+        refuse(event, name)
+
+
+sys.addaudithook(guard)
+
 import httpx
 from cryptography.fernet import Fernet
 
-from ownlight_server import config, server as s
-from ownlight_server.store import Store, Conflict
+from model_deck_server import config, fleet, fleetview, server as s
+from model_deck_server.store import Store, Conflict
 
-# Tests never depend on the host's real memory.
+# Tests never read the host's real memory or processes. REAL keeps the real readers for the tests of their parsing.
+REAL = {'model_memory': fleet.model_memory, 'orphaned_backends': s.orphaned_backends, 'largest_process': s.largest_process}
 s.available_gib = lambda: float('inf')
+fleet.model_memory = s.model_memory = lambda kind: (121.7, 121.7)
+s.orphaned_backends = lambda: []
+s.largest_process = lambda: ''
 
 MODEL = 'deepseek-v4-flash-0731-tp2'
 SINGLE = 'gpt-oss-120b'
 API_KEY = 'test-api-key-' + 'k' * 40
 DATA_KEY = Fernet.generate_key().decode()
-ENVIRONMENT = {'OWNLIGHT_API_KEY': API_KEY, 'OWNLIGHT_DATA_KEY': DATA_KEY}
+ENVIRONMENT = {'MODEL_DECK_API_KEY': API_KEY, 'MODEL_DECK_DATA_KEY': DATA_KEY}
 
 CATALOG = {'models': {
     MODEL: {'profile': {'context': 1000000, 'nodes': 2, 'concurrency': 1, 'format': 'Official mixed precision', 'ttl': 900,
@@ -70,9 +170,9 @@ CATALOG = {'models': {
                         'contextEditable': True},
 }, 'ninferArtifacts': {
     '81f924d440c27261d820c19a9f8d45794c5aee410f8a68bd358133fa8c0375da': {'file': 'qwen3_8_27b.ninfer', 'name': 'Qwen3.8-27B', 'draft': 'none',
-                                                                         'effortLevels': ['low', 'medium', 'high', 'xhigh']},
+                                                                         'effortLevels': ['low', 'medium', 'xhigh']},
     '74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82': {'file': 'qwen3_8_27b_nvfp4.ninfer', 'name': 'Qwen3.8-27B NVFP4',
-                                                                         'draft': 'dflash2', 'effortLevels': ['low', 'medium', 'high', 'xhigh']},
+                                                                         'draft': 'dflash2', 'effortLevels': ['low', 'medium', 'xhigh']},
     '9b610a7d051e7c4dbf89adb604bd269d248b643c8f6c7ef75bdb871af92c6f6b': {'file': 'qwen3_6_27b.ninfer', 'name': 'Qwen3.6-27B', 'draft': 'none',
                                                                          'effortLevels': []},
 }}
@@ -84,13 +184,13 @@ MAC = {'id': 'm3-ultra', 'name': 'Mac Studio M3 Ultra', 'label': 'M3 Ultra', 'ki
 PC = {'id': 'dual-5090', 'name': 'Dual RTX 5090 desktop', 'label': 'Dual 5090', 'kind': 'windows-pc', 'role': 'standalone',
       'ssh': 'owner@192.0.2.30', 'swapUrl': 'http://192.0.2.30:9293',
       'python': 'C:/Users/owner/AppData/Local/Programs/Python/Python312/python.exe', 'home': 'C:/Users/owner',
-      'models': 'D:/ownlight/models', 'power': {'mac': '00:00:5e:00:53:01', 'broadcast': '192.0.2.255'}}
+      'models': 'D:/model-deck/models', 'power': {'mac': '00:00:5e:00:53:01', 'broadcast': '192.0.2.255'}}
 PAIR = {'id': 'spark-pair', 'name': 'DGX Spark pair', 'label': 'Spark pair', 'members': ['head', 'worker']}
 
 
 def configure(root, machines=None, groups=None, catalog=None, resident=False, head=None, studio=None, **server):
     """Write a configuration under root, load it and point the server module at it; returns what was loaded.
-    Ownlight's managed models live in root/models and its llama-swap profiles in root/profiles."""
+    Model Deck's managed models live in root/models and its llama-swap profiles in root/profiles."""
     root = Path(root)
     head = {**HEAD, 'models': str(root / 'models'), 'llamaSwap': {'profilesDir': str(root / 'profiles')}, **(head or {})}
     machines = [head, PARTNER] if machines is None else [head if m['id'] == 'head' else m for m in machines]
@@ -112,6 +212,11 @@ def configure(root, machines=None, groups=None, catalog=None, resident=False, he
 
 _initial = tempfile.mkdtemp()
 configure(_initial)
+
+
+async def read_fleet():
+    """Read every reachable standalone machine's llama-swap now, as its next background read would."""
+    await fleetview.refresh(s.RT.http, s.FLEET.standalone, s.reachable, s.RT.views)
 
 
 class Chunks(httpx.AsyncByteStream):

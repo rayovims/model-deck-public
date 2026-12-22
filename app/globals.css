@@ -11,7 +11,9 @@
 @import './styles/machines.css';
 @import './styles/studio.css';
 @import './styles/images.css';
+@import './styles/voice.css';
 @import './styles/discover.css';
 @import './styles/developer.css';
+@import './styles/usage.css';
 @import './styles/auth.css';
 @custom-variant dark (&:is(.dark *));

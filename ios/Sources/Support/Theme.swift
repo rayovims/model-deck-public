@@ -1,46 +1,49 @@
 import SwiftUI
 
-/// Ownlight as a bench instrument in the hand: a neutral black body, panels one step
-/// lighter, white legends, and one blue signal spent only on live readings, the round
-/// key, actions and selection. Type is Space Grotesk; figures, readings and
+/// Model Deck as a bench instrument in the hand: a slate body, panels one step
+/// lighter, and one off-white signal for live readings, the round key, actions and
+/// selection. The logo's coral stays in the logo, where it cannot read as an error. Type is Space Grotesk; figures, readings and
 /// timestamps are Space Mono. Semantic colours mark real states and nothing else.
 /// The name this build shows: APP_DISPLAY_NAME in Config, through the bundle's
 /// display name, so every screen and the Live Activity say the same thing.
 enum Brand {
-    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Ownlight"
+    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Model Deck"
 }
 
 enum DeckTheme {
-    static let background = Color(deck: 0x0A0A0A)
-    static let surface = Color(deck: 0x171717)
-    static let raised = Color(deck: 0x252525)
+    static let background = Color(deck: 0x0E1114)
+    static let surface = Color(deck: 0x14171B)
+    static let raised = Color(deck: 0x20252B)
     /// A selected row or segment, and a pressed row.
-    static let selection = Color(deck: 0x303030)
+    static let selection = Color(deck: 0x2E353C)
     static let hover = selection
     /// The menu sheet's ground, and the tiles and groups that sit on it.
-    static let sheet = Color(deck: 0x141414)
-    static let sheetPanel = Color(deck: 0x202020)
+    static let sheet = surface
+    static let sheetPanel = raised
     /// An unlit grille cell and an empty meter track.
-    static let hole = Color(deck: 0x000000)
+    static let hole = Color(deck: 0x0A0C0E)
     static let holeShade = hole
     /// Hairlines between rows and around the instrument strip.
-    static let border = Color.white.opacity(0.07)
+    static let border = Color(deck: 0x2E353C)
     /// Scale ticks and the track hairline.
-    static let borderStrong = Color(deck: 0x707070)
-    static let text = Color(deck: 0xF5F5F5)
-    static let litCell = Color(deck: 0xDCDCDC)
-    static let text2 = Color(deck: 0xD4D4D4)
-    static let muted = Color(deck: 0xA3A3A3)
+    static let borderStrong = Color(deck: 0x6B747D)
+    static let text = Color(deck: 0xF2F4F5)
+    static let litCell = Color(deck: 0xCFD4D9)
+    static let text2 = Color(deck: 0xCFD4D9)
+    static let muted = Color(deck: 0xA1A9B1)
     /// Tertiary text on the canvas only.
-    static let faint = Color(deck: 0x858585)
-    static let accent = Color(deck: 0x78A9FF)
+    static let faint = Color(deck: 0x858E97)
+    /// The same value as `text`, so a chosen or live state also needs a mark, a ground or a fill.
+    static let accent = Color(deck: 0xF2F4F5)
     static let accentEdge = accent
-    static let onAccent = Color(deck: 0x0A0A0A)
+    static let onAccent = Color(deck: 0x14171B)
     static let ready = Color(deck: 0xA9CEB4)
     static let warn = Color(deck: 0xDFC17A)
     static let error = Color(deck: 0xF39898)
+    /// The loaded card in the logo. Never a control or a state.
+    static let brand = Color(deck: 0xFF705E)
     /// The glass chrome: a neutral tint over the system blur, a hairline and a highlight.
-    static let glass = Color(red: 112 / 255, green: 112 / 255, blue: 112 / 255).opacity(0.26)
+    static let glass = Color(deck: 0x6B747D).opacity(0.26)
     static let glassBorder = Color.white.opacity(0.10)
     static let glassHighlight = Color.white.opacity(0.12)
     static let highlight = Color.white.opacity(0.04)
@@ -216,6 +219,34 @@ struct DeckProminentButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == DeckProminentButtonStyle {
     static var deckProminent: DeckProminentButtonStyle { DeckProminentButtonStyle() }
     static func deckProminent(_ color: Color) -> DeckProminentButtonStyle { DeckProminentButtonStyle(color: color) }
+}
+
+/// The switch, with a dark knob: the system's white one vanishes on the off-white track.
+struct DeckToggleStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(alignment: .center, spacing: 12) {
+                configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+                Capsule().fill(configuration.isOn ? DeckTheme.accent : DeckTheme.raised)
+                    .overlay { Capsule().strokeBorder(configuration.isOn ? Color.clear : DeckTheme.borderStrong, lineWidth: 1) }
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle().fill(configuration.isOn ? DeckTheme.onAccent : DeckTheme.muted)
+                            .frame(width: 22, height: 22).padding(4)
+                    }
+                    .frame(width: 52, height: 30)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
+            }
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        }
+    }
 }
 
 private struct DeckSurface: ViewModifier {

@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 
 @main
-struct OwnlightWidgets: WidgetBundle {
+struct ModelDeckWidgets: WidgetBundle {
     var body: some Widget { ModelLoadLiveActivity() }
 }
 
@@ -17,7 +17,7 @@ struct ModelLoadLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(context.attributes.isDemo ? "\(Brand.name) demo" : Brand.name, systemImage: "square.stack.3d.up")
+                    Label { Text(context.attributes.isDemo ? "\(Brand.name) demo" : Brand.name) } icon: { BrandMark().frame(width: 14, height: 14) }
                         .font(.deck(.caption, .medium))
                         .foregroundStyle(DeckTheme.muted)
                 }
@@ -30,9 +30,15 @@ struct ModelLoadLiveActivity: Widget {
                         .padding(.horizontal, 8).padding(.bottom, 10)
                 }
             } compactLeading: {
-                Image(systemName: context.state.phase == .ready ? "checkmark" : "square.stack.3d.up")
-                    .foregroundStyle(context.state.phase == .ready ? DeckTheme.ready : DeckTheme.muted)
-                    .accessibilityLabel(context.attributes.isDemo ? "Demo model load" : "Model load")
+                Group {
+                    if context.state.phase == .ready {
+                        Image(systemName: "checkmark").foregroundStyle(DeckTheme.ready)
+                    } else {
+                        BrandMark().frame(width: 18, height: 18)
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(context.attributes.isDemo ? "Demo model load" : "Model load")
             } compactTrailing: {
                 Text(compactReading(context)).font(.deck(.caption, .medium)).monospacedDigit()
                     .foregroundStyle(DeckTheme.text)

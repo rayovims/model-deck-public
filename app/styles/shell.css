@@ -122,7 +122,8 @@
     color: var(--text-muted);
   }
   .status-strip,
-  .tab-bar {
+  .tab-bar,
+  .create-switch {
     display: none;
   }
   .page-body {
@@ -687,6 +688,13 @@
     }
     .workspace {
       flex: 1;
+    }
+    /* Create and Voice share one phone tab; this switches between them. */
+    .create-switch {
+      display: flex;
+      flex: none;
+      gap: 8px;
+      padding: 12px var(--gutter) 0;
     }
     .status-strip {
       display: flex;

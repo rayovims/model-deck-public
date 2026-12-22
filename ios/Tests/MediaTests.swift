@@ -2,7 +2,7 @@ import XCTest
 import ImageIO
 import UniformTypeIdentifiers
 import UIKit
-@testable import Ownlight
+@testable import ModelDeck
 
 final class MediaTests: XCTestCase {
     func testPhotoPreparationProducesBoundedJPEGAndStripsPrivateMetadata() throws {

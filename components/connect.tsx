@@ -1,5 +1,7 @@
 'use client';
-import { useState } from 'react';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Radio } from '@base-ui/react/radio';
+import { RadioGroup } from '@base-ui/react/radio-group';
 import { ArrowUpRight } from 'lucide-react';
 import {
   Dialog,
@@ -18,8 +20,60 @@ import {
   modelTitle,
 } from '@/lib/machines';
 import { openCodeConfig } from '@/lib/model-settings';
+import {
+  LAUNCH_APPS,
+  LAUNCH_SYSTEMS,
+  browserSystem,
+  launchCommand,
+  modelDeckLaunch,
+  type LaunchApp,
+  type LaunchSystem,
+} from '@/lib/launch';
 import { useProductName } from './product-name';
 import type { DeckState } from '@/lib/deck-types';
+
+const LAUNCH_NOTES: Record<LaunchApp, ReactNode> = {
+  chatgpt: (
+    <>
+      Adds this model to the ChatGPT app’s Codex model list on that Mac. GPT
+      models keep working, and your ChatGPT login stays on the Mac. Quit and
+      reopen ChatGPT when the command asks. To take it out, run{' '}
+      <code>model-deck launch chatgpt --restore</code>.
+    </>
+  ),
+  claude: (
+    <>
+      Starts Claude Code on this model for one session. Your Claude Code
+      settings stay as they are.
+    </>
+  ),
+  codex: (
+    <>
+      Starts the Codex CLI on this model for one session.{' '}
+      <code>~/.codex/config.toml</code> stays as it is.
+    </>
+  ),
+  opencode: (
+    <>
+      Starts OpenCode with this model for one session. Your{' '}
+      <code>opencode.json</code> stays as it is; the OpenCode tab has the entry
+      to keep it.
+    </>
+  ),
+};
+
+// The browser's system never changes while the page is open.
+function unchanging() {
+  return () => {};
+}
+
+function useBrowserSystem() {
+  return useSyncExternalStore<LaunchSystem>(
+    unchanging,
+    () => browserSystem(navigator.userAgent, navigator.platform),
+    () => 'unix',
+  );
+}
 
 export function ConnectDialog({
   state,
@@ -32,6 +86,10 @@ export function ConnectDialog({
 }) {
   const appName = useProductName();
   const [selected, setSelected] = useState('');
+  const [app, setApp] = useState<LaunchApp>('claude');
+  const detectedSystem = useBrowserSystem();
+  const [chosenSystem, setSystem] = useState<LaunchSystem>();
+  const system = chosenSystem ?? detectedSystem;
   const model = state.models.find((m) => m.id === selected) || state.models[0];
   const known = fleet(state);
   const routeIds = model ? modelMachineIds(model, known) : [];
@@ -40,13 +98,13 @@ export function ConnectDialog({
     routeLabels.length > 1
       ? routeLabels.slice(0, -1).join(', ') + ' and ' + routeLabels.at(-1)
       : routeLabels[0];
-  const guard = machineLabel('head', known);
+  const server = machineLabel('head', known);
   const fullConfig = model
     ? openCodeConfig(state.apiBase, model, appName)
     : null;
   const config = fullConfig ? JSON.stringify(fullConfig, null, 2) : '';
   const modelEntry = fullConfig
-    ? JSON.stringify(fullConfig.provider['ownlight'].models, null, 2)
+    ? JSON.stringify(fullConfig.provider['model-deck'].models, null, 2)
         .split('\n')
         .slice(1, -1)
         .map((line) => line.slice(2))
@@ -64,6 +122,9 @@ export function ConnectDialog({
           }) +
           "'",
       ].join('\n')
+    : '';
+  const launch = model
+    ? launchCommand(state.apiBase, app, model.id, system)
     : '';
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -101,8 +162,8 @@ export function ConnectDialog({
               </p>
               {(routeIds.length > 1 || routeIds[0] !== 'head') && (
                 <p className="helper">
-                  This address serves every model: {guard}’s guard admits each
-                  request, queues it, records it in Developer and forwards it to{' '}
+                  This address serves every model: {server} admits each request,
+                  queues it, records it in Developer and forwards it to{' '}
                   {routeIds.length > 1
                     ? routeIds.length === 2
                       ? 'the runtime on both machines'
@@ -114,11 +175,103 @@ export function ConnectDialog({
             </div>
           )}
         </div>
-        <Tabs defaultValue="opencode" className="connect-tabs">
+        <Tabs defaultValue="launch" className="connect-tabs">
           <TabsList>
+            <TabsTrigger value="launch">Launch</TabsTrigger>
             <TabsTrigger value="opencode">OpenCode</TabsTrigger>
             <TabsTrigger value="api">API request</TabsTrigger>
           </TabsList>
+          <TabsContent value="launch">
+            <div className="launch-choices">
+              <RadioGroup
+                aria-label="App to launch"
+                className="segmented launch-apps"
+                value={app}
+                onValueChange={setApp}
+              >
+                {LAUNCH_APPS.map((a) => (
+                  <Radio.Root
+                    key={a.value}
+                    value={a.value}
+                    className="segmented-option"
+                  >
+                    {a.label}
+                  </Radio.Root>
+                ))}
+              </RadioGroup>
+              <RadioGroup
+                aria-label="Operating system"
+                className="segmented launch-systems"
+                value={system}
+                onValueChange={setSystem}
+              >
+                {LAUNCH_SYSTEMS.map((s) => (
+                  <Radio.Root
+                    key={s.value}
+                    value={s.value}
+                    className="segmented-option"
+                  >
+                    {s.label}
+                  </Radio.Root>
+                ))}
+              </RadioGroup>
+            </div>
+            <div className="code-block launch-command">
+              <div>
+                <span>
+                  {system === 'windows'
+                    ? 'PowerShell'
+                    : app === 'chatgpt'
+                      ? 'Mac'
+                      : 'Mac or Linux'}
+                </span>
+                <CopyButton
+                  key={app + ' ' + system + ' ' + model?.id}
+                  value={launch ?? ''}
+                  label="Copy launch command"
+                  disabled={launch === null}
+                />
+              </div>
+              <pre
+                aria-label="Launch command"
+                data-unavailable={launch === null || undefined}
+              >
+                {launch === null
+                  ? 'The ChatGPT app setup needs a Mac for now.'
+                  : launch || 'No runtime profiles available.'}
+              </pre>
+            </div>
+            <p className="helper">
+              {launch === null ? (
+                <>
+                  To use this model in the ChatGPT app’s Codex, choose Mac or
+                  Linux and run the command on the Mac with ChatGPT.
+                </>
+              ) : (
+                LAUNCH_NOTES[app]
+              )}
+            </p>
+            {model && launch && (
+              <p className="helper">
+                After the first run,{' '}
+                <code>{modelDeckLaunch(app, model.id, system)}</code>{' '}
+                {system === 'windows' ? (
+                  'starts it again without downloading.'
+                ) : (
+                  <>
+                    works on its own if <code>~/.local/bin</code> is on your
+                    PATH.
+                  </>
+                )}
+              </p>
+            )}
+            {model?.capabilities?.tools === false && (
+              <p className="helper">
+                This model has no tool calling, so the app can chat with it but
+                not run commands or edit files.
+              </p>
+            )}
+          </TabsContent>
           <TabsContent value="opencode">
             <Tabs defaultValue="model" className="opencode-export">
               <TabsList aria-label="OpenCode export">
@@ -212,7 +365,7 @@ export function ConnectDialog({
             </div>
             <p className="helper">
               Saved model defaults apply when a request omits those settings.
-              Requests appear in Developer and share the same machine guard.
+              Requests appear in Developer and wait in the same queue as chats.
             </p>
           </TabsContent>
         </Tabs>

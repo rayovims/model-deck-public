@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 
 const base = process.env.E2E_BASE || 'http://localhost:4310';
-// Set when the preview runs with OWNLIGHT_TRUST_SITES_IDENTITY=1.
-const sites = process.env.E2E_SITES_IDENTITY === '1';
 const browser = await chromium.launch({ headless: true, channel: 'chrome' });
 await mkdir('.test-output', { recursive: true });
 try {
@@ -60,18 +58,7 @@ try {
           },
         });
       }
-      if (path.endsWith('/chatgpt'))
-        return route.fulfill({
-          json: { redirect: '/signin-with-chatgpt?return_to=%2F' },
-        });
       return route.abort();
-    });
-    await page.route('**/signin-with-chatgpt?*', (route) => {
-      navigationType = route.request().resourceType();
-      return route.fulfill({
-        contentType: 'text/html',
-        body: '<h1>ChatGPT navigation fixture</h1>',
-      });
     });
     await page.goto(base + '/sign-in?return_to=%2F%3Fview%3Dlibrary');
     await expect(
@@ -95,9 +82,9 @@ try {
     await page.getByLabel('Owner email').fill('owner@example.com');
     sendFail = true;
     await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
-    await expect(page.getByRole('alert')).toContainText(
-      'connection was interrupted',
-    );
+    await expect(
+      page.locator('[role=alert]:not(#__next-route-announcer__)'),
+    ).toContainText('connection was interrupted');
     await expect(page.getByLabel('Owner email')).toHaveValue(
       'owner@example.com',
     );
@@ -122,9 +109,9 @@ try {
     assert.equal(verificationCalls, 0);
     await expect(page).toHaveURL(base + '/sign-in/confirm');
     await page.getByRole('button', { name: 'Sign me in' }).click();
-    await expect(page.getByRole('alert')).toContainText(
-      'expired or was already used',
-    );
+    await expect(
+      page.locator('[role=alert]:not(#__next-route-announcer__)'),
+    ).toContainText('expired or was already used');
     assert.equal(verificationCalls, 1);
     await page
       .getByRole('link', { name: 'Request a new sign-in link' })
@@ -140,16 +127,6 @@ try {
     await expect(
       page.getByRole('link', { name: 'Continue with Google' }),
     ).toBeVisible();
-    if (sites) {
-      await page.getByRole('button', { name: 'Continue with ChatGPT' }).click();
-      await expect(
-        page.getByRole('heading', { name: 'ChatGPT navigation fixture' }),
-      ).toBeVisible();
-      assert.equal(navigationType, 'document');
-    } else
-      await expect(
-        page.getByRole('button', { name: 'Continue with ChatGPT' }),
-      ).toHaveCount(0);
     assert.deepEqual(errors, []);
     await context.close();
     console.log(

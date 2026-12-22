@@ -1,6 +1,6 @@
 import XCTest
 import UIKit
-@testable import Ownlight
+@testable import ModelDeck
 
 /// The instruments' arithmetic and the system type the theme relies on.
 final class ThemeTests: XCTestCase {
@@ -50,7 +50,8 @@ final class ThemeTests: XCTestCase {
     }
 
     func testRequestSourcesMatchTheWebClientsLabels() {
-        XCTAssertEqual(DeckFormat.source("ownlight"), "\(Brand.name) chat")
+        XCTAssertEqual(DeckFormat.source("model-deck"), "\(Brand.name) chat")
+        XCTAssertEqual(DeckFormat.source("ownlight"), "\(Brand.name) chat", "Servers still write the earlier name")
         XCTAssertEqual(DeckFormat.source("gateway"), "Gateway")
         XCTAssertEqual(DeckFormat.source("personal"), "Personal API")
         XCTAssertEqual(DeckFormat.source("customer"), "Other client")

@@ -1,0 +1,12 @@
+[Unit]
+Description=Model Deck model restore after a power loss
+After=model-deck-server.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/src/model-deck/server
+EnvironmentFile=%h/.config/model-deck/server.env
+Environment=MODEL_DECK_CONFIG=%h/.config/model-deck/config.json
+ExecStart=%h/src/model-deck/server/.venv/bin/python -m model_deck_server.recover
+UMask=0077
+NoNewPrivileges=true

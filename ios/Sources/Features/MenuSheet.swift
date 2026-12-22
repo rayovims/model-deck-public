@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// The one sheet behind the hamburger: the connection line, every other
-/// destination with a live reading, and the conversations on Spark 1.
+/// The one sheet behind the hamburger, and the list pane beside the conversation in a
+/// split: the connection line, every other destination with a live reading, and the
+/// conversations on Spark 1.
 struct MenuSheet: View {
     @Environment(DeckStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.deckPane) private var pane
+    @Environment(\.deckRail) private var rail
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var connectionPresented = false
     @State private var deleting: ChatSummary?
@@ -76,9 +78,11 @@ struct MenuSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .listSectionSpacing(22)
+            .listSectionSpacing(pane == .list ? 14 : 22)
             .scrollContentBackground(.hidden)
-            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .contentMargins(.leading, 16, for: .scrollContent)
+            // An inset list measures its margin from the window's edge, under the Duo's side band.
+            .contentMargins(.trailing, 16 + rail, for: .scrollContent)
             .contentMargins(.top, 0, for: .scrollContent)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { newConversation }
@@ -104,7 +108,7 @@ struct MenuSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Button {
                     if store.selectedTab != .chat { store.selectedTab = .chat }
-                    dismiss()
+                    store.menuPresented = false
                 } label: {
                     Text(Brand.name).font(.deck(.title2, .semibold)).foregroundStyle(DeckTheme.text)
                 }
@@ -128,11 +132,13 @@ struct MenuSheet: View {
             Button { connectionPresented = true } label: { Label("Connection settings", systemImage: "gearshape") }
                 .buttonStyle(.deckRaisedCircle)
                 .accessibilityIdentifier("connection-settings")
-            Button { dismiss() } label: { Label("Close", systemImage: "xmark") }
-                .buttonStyle(.deckRaisedCircle)
-                .accessibilityIdentifier("close-menu")
+            if pane == .single {
+                Button { store.menuPresented = false } label: { Label("Close", systemImage: "xmark") }
+                    .buttonStyle(.deckRaisedCircle)
+                    .accessibilityIdentifier("close-menu")
+            }
         }
-        .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 4)
+        .padding(.horizontal, 20).padding(.top, pane == .single ? 18 : 8).padding(.bottom, 4)
     }
 
     private var statusLine: String {
@@ -165,8 +171,9 @@ struct MenuSheet: View {
     }
 
     private func open(_ tab: DeckTab) {
+        if pane == .single { store.open.close(tab) }
         store.selectedTab = tab
-        dismiss()
+        store.menuPresented = false
     }
 
     private var tasksTile: some View {
@@ -266,7 +273,7 @@ struct MenuSheet: View {
         let generating = item.activeRequest != nil
         let open = item.id == store.chat?.id
         return Button {
-            Task { await store.openChat(item.id); if store.chat?.id == item.id { dismiss() } }
+            Task { await store.openChat(item.id); if store.chat?.id == item.id { store.menuPresented = false } }
         } label: {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -320,13 +327,14 @@ struct MenuSheet: View {
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("conversation-filter")
         }
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowBackground(DeckTheme.sheetPanel)
     }
 
     private var newConversation: some View {
         Button {
             store.newConversation(modelID: store.selectedModelID)
-            dismiss()
+            store.menuPresented = false
         } label: {
             Label("New conversation", systemImage: "plus").frame(maxWidth: .infinity)
         }
@@ -339,6 +347,7 @@ struct MenuSheet: View {
                                    .init(color: DeckTheme.sheet, location: 0.45)],
                            startPoint: .top, endPoint: .bottom)
                 .padding(.top, -28)
+                .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
         }
     }
@@ -348,6 +357,7 @@ struct MenuSheet: View {
 /// at the trailing edge; the reading drops under the name at the accessibility sizes.
 private struct DestinationTile<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.deckPane) private var pane
     let tab: DeckTab
     let title: String
     let symbol: String
@@ -371,8 +381,9 @@ private struct DestinationTile<Content: View>: View {
                     reading.multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 11)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            // Beside the conversation the rows close up, so the list of others starts above the foot.
+            .padding(.horizontal, 16).padding(.vertical, pane == .list ? 6 : 11)
+            .frame(maxWidth: .infinity, minHeight: pane == .list ? 44 : 52, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressDimStyle())

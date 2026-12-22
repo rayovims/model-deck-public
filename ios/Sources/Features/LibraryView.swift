@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LibraryView: View {
     @Environment(DeckStore.self) private var store
+    @Environment(\.deckPane) private var pane
     @State private var section = LibrarySection.profiles
     @State private var showDownloads = false
     @State private var showStorage = false
@@ -34,7 +35,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: store.path(\.library, in: pane)) {
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
@@ -43,7 +44,7 @@ struct LibraryView: View {
                         if section == .profiles { profileSections } else { fileSection }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, 16)
                     .padding(.bottom, 40)
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -65,6 +66,7 @@ struct LibraryView: View {
                         .accessibilityIdentifier("open-downloads")
                 }
             }
+            .navigationDestination(for: OpenDetails.LibraryItem.self) { LibraryDestination(item: $0) }
             .sheet(isPresented: $showDownloads) { DownloadsView() }
             .sheet(isPresented: $showStorage) { ModelStorageView() }
         }
@@ -288,12 +290,11 @@ struct LibraryView: View {
                 ScreenSection("Downloaded", detail: DeckFormat.count(artifacts.count, "model", "models"))
                 DeckGroup {
                     ForEach(Array(artifacts.enumerated()), id: \.element.id) { index, artifact in
-                        NavigationLink {
-                            ArtifactDetailView(artifact: artifact)
-                        } label: {
+                        Button { store.open.library = [.artifact(artifact.id)] } label: {
                             ArtifactLibraryRow(artifact: artifact, divider: index < artifacts.count - 1)
                         }
                         .buttonStyle(.deckPressedRow)
+                        .openedRow(pane == .list && store.shownLibraryItem == .artifact(artifact.id))
                         .accessibilityIdentifier("artifact-card-\(artifact.id)")
                     }
                 }
@@ -307,6 +308,26 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.deckProminent)
+    }
+}
+
+/// A profile or a set of downloaded files, pushed on a phone and beside the list in a split.
+struct LibraryDestination: View {
+    @Environment(DeckStore.self) private var store
+    let item: OpenDetails.LibraryItem
+
+    var body: some View {
+        switch item {
+        case .model(let id):
+            if let model = store.models.first(where: { $0.id == id }) ?? store.lastKnownModels[id] { ModelDetailView(model: model) }
+        case .artifact(let id):
+            if let artifact = store.state?.artifacts.first(where: { $0.id == id }) {
+                ArtifactDetailView(artifact: artifact)
+            } else {
+                EmptyState(title: "Files no longer listed",
+                           message: "These downloaded files have left your library. Go back to choose another model.", symbol: "internaldrive")
+            }
+        }
     }
 }
 
@@ -375,13 +396,13 @@ struct LibraryRowButtonStyle: ButtonStyle {
 /// One profile: a card of its own while it is loaded, a row of the on-disk group
 /// otherwise. The name and facts open the detail, the pills beside them act, and
 /// the track under a loaded or loading model shows where it is in its life.
-private struct ModelLibraryRow: View {
+struct ModelLibraryRow: View {
     @Environment(DeckStore.self) private var store
+    @Environment(\.deckPane) private var pane
     @Environment(\.dynamicTypeSize) private var typeSize
     let model: DeckModel
     let loaded: Bool
     let divider: Bool
-    @State private var showDetail = false
     @State private var confirmUnload = false
 
     private var running: Bool { store.state?.running.contains(model.id) == true }
@@ -418,19 +439,26 @@ private struct ModelLibraryRow: View {
             .padding(.horizontal, 16)
             .padding(.vertical, loaded ? 14 : 12)
             .contentShape(Rectangle())
-            .onTapGesture { showDetail = true }
+            .onTapGesture(perform: open)
             if divider { DeckRule() }
         }
-        .background(loaded ? DeckTheme.surface : Color.clear, in: shape)
-        .navigationDestination(isPresented: $showDetail) { ModelDetailView(model: model) }
+        .background(opened ? DeckTheme.selection : loaded ? DeckTheme.surface : Color.clear,
+                    in: loaded ? AnyShape(shape) : AnyShape(Rectangle()))
+    }
+
+    private var opened: Bool {
+        pane == .list && store.selectedTab == .library && store.shownLibraryItem == .model(model.id)
+    }
+
+    private func open() {
+        store.open.library = [.model(model.id)]
+        store.selectedTab = .library
     }
 
     /// VoiceOver reads the state and the facts with the title.
     private func titleLink(_ title: String) -> some View {
         let style: Font.TextStyle = loaded ? .body : .callout
-        return NavigationLink {
-            ModelDetailView(model: model)
-        } label: {
+        return Button(action: open) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     StateMark(mark).centredOnCapitals(of: style)
@@ -449,6 +477,7 @@ private struct ModelLibraryRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title), \(stateWord), \(facts)")
+        .accessibilityAddTraits(opened ? .isSelected : [])
         .accessibilityIdentifier("model-card-\(model.id)")
     }
 
@@ -559,7 +588,6 @@ private func libraryWindow(_ tokens: Int) -> String {
 
 struct ModelDetailView: View {
     @Environment(DeckStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     let model: DeckModel
     @State private var showSettings = false
     @State private var confirmRemoval = false
@@ -686,6 +714,7 @@ struct ModelDetailView: View {
             .frame(maxWidth: 700, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .keepsPlace(model.id)
         .background(DeckTheme.background)
         .navigationTitle("Model details")
         .navigationBarTitleDisplayMode(.inline)
@@ -701,7 +730,7 @@ struct ModelDetailView: View {
                         succeeded = true
                     }
                     guard api === store.api else { return }
-                    if succeeded { dismiss() }
+                    if succeeded { store.open.library = [] }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -808,7 +837,6 @@ private struct ArtifactLibraryRow: View {
 
 private struct ArtifactDetailView: View {
     @Environment(DeckStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     let artifact: Artifact
     @State private var showConfiguration = false
     @State private var showCopies = false
@@ -825,7 +853,7 @@ private struct ArtifactDetailView: View {
         if artifact.format == "ninfer" {
             return "A new NInfer profile needs these files on a PC with NInfer installed. Find this repository in Discover to add that destination."
         }
-        let others = artifact.format == "gguf" ? store.fleet.machines.filter { [.macStudio, .windowsPC].contains($0.kind) }.map(\.label) : []
+        let others = artifact.format == "gguf" ? store.fleet.machines.filter { $0.kind == .macStudio || $0.kind.isPC }.map(\.label) : []
         let places = [store.fleet.label("head")] + others
         let listed = places.count > 1 ? places.dropLast().joined(separator: ", ") + " or " + places[places.count - 1] : places[0]
         return "A new profile needs these files on \(listed). Find this repository in Discover to add that destination."
@@ -933,6 +961,7 @@ private struct ArtifactDetailView: View {
             .frame(maxWidth: 700, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .keepsPlace(artifact.id)
         .background(DeckTheme.background)
         .navigationTitle("Downloaded model")
         .navigationBarTitleDisplayMode(.inline)
@@ -950,7 +979,7 @@ private struct ArtifactDetailView: View {
                         succeeded = true
                     }
                     guard api === store.api else { return }
-                    if succeeded { dismiss() }
+                    if succeeded { store.open.library = [] }
                 }
             }
             Button("Cancel", role: .cancel) {}

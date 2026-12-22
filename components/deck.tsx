@@ -13,11 +13,13 @@ import {
   Activity,
   ListTodo,
   ArrowDownToLine,
+  AudioLines,
   CircleAlert,
   CircleCheck,
   Layers,
   LockKeyhole,
   MessageSquare,
+  Receipt,
   Search,
   Server,
   Settings2,
@@ -55,9 +57,11 @@ import { Busy, ErrorBox, Meter, useRemote } from './deck-controls';
 import { Discover } from './discover';
 import { Library, type ConfirmAction } from './library';
 import { Developer } from './developer';
+import { Usage } from './usage';
 import { ChatPanel } from './chat';
 import { Tasks } from './tasks';
 import { ImageGeneration } from './image-generation';
+import { VoiceStudio } from './voice';
 import { ImageIcon } from 'lucide-react';
 import { Downloads } from './downloads';
 import { LogoutButton } from './auth-panel';
@@ -87,8 +91,10 @@ const navigation = [
   { id: 'library' as const, label: 'Library', icon: Layers },
   { id: 'machines' as const, label: 'Machines', icon: Server },
   { id: 'images' as const, label: 'Create', icon: ImageIcon },
+  { id: 'voice' as const, label: 'Voice', icon: AudioLines },
   { id: 'discover' as const, label: 'Discover', icon: Search },
   { id: 'developer' as const, label: 'Developer', icon: Activity },
+  { id: 'usage' as const, label: 'Usage', icon: Receipt },
 ];
 type Notice = { id: number; text: string; tone: 'success' | 'failure' };
 
@@ -368,13 +374,20 @@ export function Deck() {
   }, []);
   useEffect(() => {
     if (!state || fleet.error) return;
-    const loadedModel = state.running.find(
+    // A speech model never becomes the chat model.
+    const speech = new Set(
+      state.models.filter((m) => m.capabilities?.speech).map((m) => m.id),
+    );
+    const running = state.running.filter((id) => !speech.has(id));
+    const loadedModel = running.find(
       (id) => !runningModels.current.includes(id),
     );
     runningModels.current = state.running;
     if (loadedModel && !chatId) setSelectedModel(loadedModel);
     else if (!selectedModel)
-      setSelectedModel(state.running[0] || state.models[0]?.id || '');
+      setSelectedModel(
+        running[0] || state.models.find((m) => !speech.has(m.id))?.id || '',
+      );
   }, [state, selectedModel, fleet.error, chatId]);
   useEffect(() => {
     if (!state) return;
@@ -433,6 +446,8 @@ export function Deck() {
   }
   const known = state && readFleet(state);
   const destinations = navigation;
+  // Phones keep eight 44px tabs: Voice shares the Create tab there.
+  const phoneDestinations = navigation.filter((n) => n.id !== 'voice');
   const downloadCount =
     state?.downloads.filter(
       (d) => activeStatus(d.status) || d.status === 'paused',
@@ -788,9 +803,36 @@ export function Deck() {
             />
           </section>
         )}
+        {state &&
+          phone !== false &&
+          (view === 'images' || view === 'voice') && (
+            <nav className="create-switch" aria-label="Create">
+              <Button
+                variant={view === 'images' ? 'default' : 'outline'}
+                size="sm"
+                aria-current={view === 'images' ? 'page' : undefined}
+                onClick={() => navigate('images')}
+              >
+                Images and video
+              </Button>
+              <Button
+                variant={view === 'voice' ? 'default' : 'outline'}
+                size="sm"
+                aria-current={view === 'voice' ? 'page' : undefined}
+                onClick={() => navigate('voice')}
+              >
+                Voice
+              </Button>
+            </nav>
+          )}
         {state && view === 'images' && (
           <section className="view" data-view="images">
             <ImageGeneration state={state} confirm={setConfirmation} />
+          </section>
+        )}
+        {state && view === 'voice' && (
+          <section className="view" data-view="voice">
+            <VoiceStudio state={state} confirm={setConfirmation} />
           </section>
         )}
 
@@ -802,6 +844,11 @@ export function Deck() {
               refresh={refresh}
               onChat={openChat}
             />
+          </section>
+        )}
+        {state && view === 'usage' && (
+          <section className="view" data-view="usage">
+            <Usage />
           </section>
         )}
         {state && (
@@ -823,13 +870,17 @@ export function Deck() {
       </main>
       {phone !== false && (
         <nav className="tab-bar" aria-label="Destinations">
-          {destinations.map((n) => (
+          {phoneDestinations.map((n) => (
             <button
               key={n.id}
               type="button"
               className="tab"
               aria-label={n.label}
-              aria-current={view === n.id ? 'page' : undefined}
+              aria-current={
+                view === n.id || (n.id === 'images' && view === 'voice')
+                  ? 'page'
+                  : undefined
+              }
               aria-describedby={
                 n.id === 'developer' && requestCount
                   ? 'developer-requests'

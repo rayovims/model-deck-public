@@ -1,15 +1,17 @@
 import asyncio
 import json
+import sqlite3
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 import httpx
 import support
 from support import s, MODEL, Chunks, sse, Conflict, API_KEY
-from ownlight_server.deck import repository_id
-from ownlight_server.tasks import OwnedTask
+from model_deck_server.deck import repository_id
+from model_deck_server.tasks import OwnedTask
 
 
 class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
@@ -55,17 +57,45 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
     async def test_truncated_utf8_stream_preserves_partial_and_fails(self):
         ident=self.deck.new_chat(MODEL)['id'];raw=('data: '+json.dumps({'choices':[{'delta':{'content':'partial ☃'}}]},ensure_ascii=False)+'\n\n').encode();cut=raw.index('☃'.encode())+1
         self.parts=[raw[:cut],raw[cut:cut+1],raw[cut+1:]];row=await self.finish(ident,{'content':'fixture'});reply=row['messages'][-1]
-        self.assertEqual(reply['content'],'partial ☃');self.assertEqual(reply['status'],'failed');self.assertIn('interrupted',reply['error']);self.assertIsNone(row['activeRequest']);self.assertFalse(s.RT.requests);self.assertEqual(self.deck.db.get('requests',reply['id'])['status'],'failed')
+        self.assertEqual(reply['content'],'partial ☃');self.assertEqual(reply['status'],'failed');self.assertIn('interrupted',reply['error']);self.assertIsNone(row['activeRequest']);self.assertFalse(s.RT.requests);self.assertEqual(self.deck.traces[reply['id']].data['status'],'failed')
+    def state_bytes(self):
+        return b''.join(p.read_bytes() for p in self.deck.db.path.parent.glob(self.deck.db.path.name+'*'))
+    async def test_deleted_chat_leaves_no_trace_in_the_state_files(self):
+        # Another open connection keeps the write-ahead log file from being removed when the server's connections close.
+        other=sqlite3.connect(self.deck.db.path);self.addCleanup(other.close);other.execute('SELECT 1 FROM chats').fetchall()
+        ident=self.deck.new_chat(MODEL)['id'];chat=await self.finish(ident,{'content':'DELETE_TITLE_CANARY'});legacy='d'*24
+        self.deck.db.put('requests',legacy,{'id':legacy,'chatId':ident,'startedAt':1});self.deck.db.put('request_details',legacy,{'sealed':s.seal({'rounds':[]})})
+        self.assertFalse(b'DELETE_TITLE_CANARY' in self.state_bytes());self.assertTrue(self.deck.db.get('chats',ident)['sealed'].encode() in self.state_bytes())
+        self.assertEqual((await self.client.delete('/bridge/model-deck/chats/'+ident)).json(),{'deleted':True})
+        self.assertIsNone(self.deck.db.get('chats',ident));self.assertIsNone(self.deck.db.get('requests',legacy));self.assertIsNone(self.deck.db.get('request_details',legacy))
+        self.assertNotIn(chat['messages'][-1]['id'],self.deck.traces);self.assertEqual((await self.client.get('/bridge/model-deck/requests')).json()['requests'],[])
+        # Every sealed value starts with the Fernet version prefix; none may survive in the database or its log.
+        self.assertFalse(b'gAAAAA' in self.state_bytes())
+    async def test_restart_seals_old_titles_and_removes_recorded_chat_requests(self):
+        db=self.deck.db
+        with db.connect() as c:c.execute('PRAGMA user_version=0')
+        db.put('chats','c'*24,{'id':'c'*24,'title':'OLD_TITLE_CANARY','model':MODEL,'createdAt':1,'updatedAt':1,'activeRequest':None,'sealed':s.seal([]),'options':s.seal({'system':''})})
+        db.put('requests','a'*24,{'id':'a'*24,'chatId':'c'*24,'startedAt':1});db.put('request_details','a'*24,{'sealed':s.seal({'rounds':[]})})
+        db.put('requests','b'*24,{'id':'b'*24,'source':'personal','startedAt':2})
+        # A long chat an earlier server deleted without secure_delete stays readable in the file's free pages.
+        earlier=sqlite3.connect(db.path);earlier.execute('PRAGMA secure_delete=OFF')
+        with earlier:earlier.execute('INSERT INTO chats VALUES(?,?,?)',('e'*24,json.dumps({'title':'DELETED_EARLIER_CANARY'*2000}),1))
+        with earlier:earlier.execute('DELETE FROM chats WHERE id=?',('e'*24,))
+        earlier.close();self.assertTrue(b'DELETED_EARLIER_CANARY' in self.state_bytes())
+        await self.deck.close();s.RT.deck=None;self.deck=s.deck_runtime()
+        self.assertEqual([c['title'] for c in self.deck.chats()],['OLD_TITLE_CANARY'])
+        for canary in (b'OLD_TITLE_CANARY',b'DELETED_EARLIER_CANARY'):self.assertFalse(canary in self.state_bytes(),canary)
+        self.assertIsNone(self.deck.db.get('requests','a'*24));self.assertIsNone(self.deck.db.get('request_details','a'*24));self.assertIsNotNone(self.deck.db.get('requests','b'*24))
     async def test_settings_and_token_survive_restart_encrypted(self):
         ident=self.deck.new_chat(MODEL)['id'];options={'system':'SETTINGS_SECRET_CANARY','temperature':.31,'top_p':.87,'max_tokens':73,'seed':17}
-        response=await self.client.put(f'/bridge/ownlight/chats/{ident}/settings',json=options);self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['parameters'],options)
-        token='hf_'+'T'*32;response=await self.client.put('/bridge/ownlight/settings/huggingface',json={'token':token});self.assertEqual(response.json(),{'hasHubToken':True})
+        response=await self.client.put(f'/bridge/model-deck/chats/{ident}/settings',json=options);self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['parameters'],options)
+        token='hf_'+'T'*32;response=await self.client.put('/bridge/model-deck/settings/huggingface',json={'token':token});self.assertEqual(response.json(),{'hasHubToken':True})
         self.assertNotIn(options['system'],json.dumps(self.deck.db.get('chats',ident)));self.assertNotIn(token,json.dumps(self.deck.db.get('settings','huggingface')))
         await self.deck.close();s.RT.deck=None;self.deck=s.deck_runtime();self.assertEqual(self.deck.token(),token)
         await self.finish(ident,{'content':'Use saved settings'});self.assertEqual(self.payloads[-1]['messages'][0],{'role':'system','content':options['system']})
         for key in ('temperature','max_tokens','top_p','seed'):self.assertEqual(self.payloads[-1][key],options[key])
     async def test_one_key_and_listeners_are_isolated(self):
-        path='/bridge/ownlight/requests'
+        path='/bridge/model-deck/requests'
         self.assertEqual((await self.client.get(path)).status_code,200);self.assertEqual((await self.client.get(path,headers={'Authorization':'Bearer other-'+'x'*40})).status_code,401)
         self.assertEqual((await self.client.get('/bridge/audit')).status_code,404)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app),base_url='http://fixture:9292') as lan:self.assertEqual((await lan.get(path,headers={'Authorization':'Bearer '+self.key})).status_code,404)
@@ -89,6 +119,36 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
         ident='a'*24;row={'id':ident,'status':'queued','createdAt':time.time(),'generation':0,'destinations':['head'],'total':50,'targets':{}}
         self.deck.db.put('downloads',ident,row);await self.deck.download_action(ident,'pause');await self.deck.tick();self.assertFalse(self.deck.download_tasks)
         await self.deck.download_action(ident,'cancel');self.assertEqual(self.deck.db.get('downloads',ident)['status'],'cancelled')
+    async def test_a_disk_that_fills_mid_download_names_the_machine_and_its_free_space(self):
+        from helpers import HELPERS
+        worker = ('import sys; sys.path.insert(0, %r); import deck_transfer as d\n'
+                  'def full(spec, root, control): raise d.DiskFull("The disk ran out of space.")\n'
+                  'd.transfer = full; sys.argv = ["deck_transfer.py", "--root", %r]; sys.exit(d.main())') % (str(HELPERS), str(self.root))
+        ident = 'a' * 24
+        row = {'id': ident, 'repo': 'test/diagnostic', 'revision': 'b' * 40, 'files': [], 'status': 'downloading', 'createdAt': time.time(),
+               'generation': 1, 'destinations': ['head'], 'total': 50, 'bytes': 0, 'targets': {}}
+        self.deck.db.put('downloads', ident, row)
+        with patch.object(self.deck, 'transfer_command', return_value=[sys.executable, '-c', worker]):
+            await self.deck.run_download(row)
+        row = self.deck.db.get('downloads', ident)
+        self.assertEqual((row['status'], row['errorReason']), ('failed', 'disk_full'))
+        self.assertRegex(row['error'], r'^The disk on DGX Spark 1 is full: \d+ GiB free, and downloads keep 8 GiB free\. Free up space there, then resume the download\.$')
+    async def test_a_rejected_configuration_names_its_file_and_reason_through_a_failed_rollback(self):
+        ident = 'deck-0123456789abcdef'; profile = self.deck.config_dir / (ident + '.yaml')
+        swap = self.root / 'llama-swap'
+        swap.write_text('#!/bin/sh\necho "%s: model %s: unknown macro \\${ctx}" >&2\nexit 1\n' % (profile, ident)); swap.chmod(0o755)
+        rejected = f'llama-swap rejected the runtime configuration: {ident}.yaml: model {ident}: unknown macro ${{ctx}}'
+        with patch.object(self.deck, 'swap_binary', str(swap)):
+            with self.assertRaises(Conflict) as caught: await self.deck.validate_config()
+            self.assertEqual(str(caught.exception), rejected)
+            row = {'id': ident, 'name': 'Fixture', 'engine': 'llama.cpp', 'machine': 'head', 'profile': {'context': 4096, 'nodes': 1}}
+            self.deck.db.put('profiles', ident, row); profile.parent.mkdir(parents=True, exist_ok=True); profile.write_text('{}')
+            with patch.object(self.deck, 'reload_config', AsyncMock(side_effect=Conflict('llama-swap did not reload its configuration.'))):
+                with self.assertRaises(Conflict) as caught: await self.deck.remove_profile(ident)
+        self.assertEqual(str(caught.exception), rejected)  # The rollback's own failure never replaces the reason.
+        self.assertEqual((profile.read_text(), self.deck.db.get('profiles', ident)), ('{}', row))
+        self.assertEqual([tuple(r.values()) for r in s.DB.query("SELECT action, subject, detail FROM audit WHERE action='deck.rollback-failed'")],
+                         [('deck.rollback-failed', ident, 'llama-swap did not reload its configuration.')])
     async def test_partial_deletion_rejects_active_jobs_and_only_uses_managed_ids(self):
         ident='f'*24;row={'id':ident,'status':'downloading','destinations':['head']}
         self.deck.db.put('downloads',ident,row)
@@ -104,7 +164,7 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
         self.deck.db.put('artifacts',ident,{'id':ident,'repo':'test/model','format':'safetensors','total':1500000000,'files':[],'destinations':['head']})
         row=self.deck.profile_spec({'artifactId':ident,'name':'Diagnostic','engine':'vllm','context':2048,'memoryFraction':.1,'eager':True})
         spec=self.deck.config_entry(row);cmd=spec['models'][row['id']]['cmd']
-        self.assertIn('--no-enable-log-requests',cmd);self.assertIn('--enforce-eager',cmd);self.assertIn('ownlight-vllm-cache-',cmd);self.assertIn('ownlight-vllm-cuda-',cmd);self.assertIn(self.deck.vllm_image,cmd);self.assertNotIn('--trust-remote-code',cmd);self.assertTrue(row['profile']['diagnostic']);self.assertEqual(row['profile']['concurrency'],4);self.assertIn('--max-num-seqs 4',cmd)
+        self.assertIn('--no-enable-log-requests',cmd);self.assertIn('--enforce-eager',cmd);self.assertIn('model-deck-vllm-cache-',cmd);self.assertIn('model-deck-vllm-cuda-',cmd);self.assertIn(self.deck.vllm_image,cmd);self.assertNotIn('--trust-remote-code',cmd);self.assertTrue(row['profile']['diagnostic']);self.assertEqual(row['profile']['concurrency'],4);self.assertIn('--max-num-seqs 4',cmd)
     async def test_catalog_describes_a_protected_dual_spark_profile(self):
         model = 'deepseek-v4.1-flash-exl3-tp2'
         profile = s.PROFILES[model]
@@ -187,6 +247,11 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
         self.deck.db.delete('settings','model:'+model)
         payload=self.deck.personal_defaults(model,{'reasoning_effort':'none','chat_template_kwargs':{'enable_thinking':True}})
         self.assertNotIn('reasoning_effort',payload);self.assertTrue(payload['chat_template_kwargs']['enable_thinking'])
+        # A level the template refuses becomes the nearest one it takes instead of failing the request.
+        payload=self.deck.personal_defaults(model,{'reasoning_effort':'high'})
+        self.assertNotIn('reasoning_effort',payload);self.assertEqual(payload['chat_template_kwargs']['reasoning_effort'],'xhigh')
+        payload=self.deck.personal_defaults(model,{'reasoning_effort':'max'})
+        self.assertEqual(payload['chat_template_kwargs']['reasoning_effort'],'xhigh')
         glm='glm-5.3-flash-exl3-tp2';self.deck.db.put('settings','model:'+glm,{'parameters':{'thinking':True}})
         payload=self.deck.personal_defaults(glm,{'chat_template_kwargs':{'thinking':False}})
         self.assertEqual(payload['chat_template_kwargs'],{'thinking':False})
@@ -245,7 +310,7 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_managed_metadata_is_bounded_and_unknown_models_gain_no_effort(self):
         import struct
-        from ownlight_server.capabilities import artifact_capabilities, gguf_metadata
+        from model_deck_server.capabilities import artifact_capabilities, gguf_metadata
         ident='e'*24;folder=self.root/'models'/ident;folder.mkdir(parents=True)
         artifact={'id':ident,'format':'safetensors','files':[]}
         (folder/'config.json').write_text(json.dumps({'model_type':'qwen3','max_position_embeddings':32768}))
@@ -285,7 +350,7 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('chat_template_kwargs',self.payloads[-1]);self.assertEqual(self.payloads[-1]['messages'][0]['content'],'Keep these instructions');self.assertEqual(len(row['messages']),4)
 
     async def test_deep_metadata_and_comment_only_template_are_not_capabilities(self):
-        from ownlight_server.capabilities import artifact_capabilities
+        from model_deck_server.capabilities import artifact_capabilities
         ident='e'*24;folder=self.root/'models'/ident;folder.mkdir(parents=True)
         artifact={'id':ident,'format':'safetensors','files':[]}
         (folder/'config.json').write_text('{"text_config":'+('['*12000)+'1'+(']'*12000)+'}')
@@ -293,3 +358,164 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
         (folder/'config.json').write_text('{"model_type":"qwen3"}')
         (folder/'tokenizer_config.json').write_text(json.dumps({'chat_template':'{# enable_thinking #} static prompt'}))
         self.assertFalse(artifact_capabilities(self.deck.root,artifact)['thinking'])
+
+
+class QualifiedLauncherTests(unittest.IsolatedAsyncioTestCase):
+    """A qualified model starts the program its llama-swap command names; when that program is missing on the head, the
+    model and its engine are not available."""
+    DS4 = 'deepseek-v4-flash'
+
+    async def asyncSetUp(self):
+        import sys, yaml
+        self.tmp = tempfile.TemporaryDirectory(); root = Path(self.tmp.name).resolve()
+        (root / 'swap.yaml').write_text(yaml.safe_dump({'macros': {'ds4': str(root / 'ds4' / 'ds4-server')}, 'models': {
+            self.DS4: {'cmd': '${ds4} --port ${PORT}'},
+            support.SINGLE: {'cmd': sys.executable + ' -m http.server ${PORT}'},
+            'qwen3-coder-next': {'cmd': 'llama-server --port ${PORT}'}}}))
+        support.configure(root, head={'llamaSwap': {'profilesDir': str(root / 'profiles'), 'config': str(root / 'swap.yaml')}})
+        self.patches = [patch.object(s, 'RT', s.Runtime())]
+        for p in self.patches: p.start()
+        listed = [self.DS4, support.SINGLE, 'qwen3-coder-next', 'qwen3.8-27b-nvfp4']
+        def upstream(req):
+            if req.url.path == '/v1/models': return httpx.Response(200, json={'data': [{'id': m} for m in listed]})
+            if req.url.path == '/running': return httpx.Response(200, json={'running': []})
+            raise AssertionError((req.method, req.url.path))
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream)); self.deck = s.deck_runtime()
+
+    async def asyncTearDown(self):
+        await self.deck.close(); await s.RT.http.aclose()
+        for p in reversed(self.patches): p.stop()
+        self.tmp.cleanup()
+
+    async def test_a_model_whose_launcher_is_missing_is_unavailable_and_never_starts(self):
+        refusal = "DS4 is not installed on DGX Spark 1, so this model can't start there. Install it, or choose another model."
+        catalog = {m['id']: m for m in await s.catalog()}
+        self.assertEqual((catalog[self.DS4]['available'], catalog[self.DS4]['unavailableReason']), (False, refusal))
+        # Found on llama-swap's own PATH, or a launcher Model Deck cannot see: never judged.
+        self.assertEqual([catalog[m]['available'] for m in (support.SINGLE, 'qwen3-coder-next', 'qwen3.8-27b-nvfp4')], [True, True, True])
+        self.assertNotIn('unavailableReason', catalog[support.SINGLE])
+        with patch.object(self.deck, 'disk_state', AsyncMock(return_value=[])), patch.object(s, 'read_machine', AsyncMock(return_value={'online': True})):
+            state = await self.deck.state()
+        engines = {e['id']: e['available'] for e in state['engines']}
+        self.assertEqual({k: engines[k] for k in ('sglang', 'sglang-omni', 'ds4', 'tensorfold')},
+                         {'sglang': True, 'sglang-omni': False, 'ds4': False, 'tensorfold': False})
+        self.assertEqual(set(engines), {'llama.cpp', 'ninfer', 'vllm', 'mlx', 'sglang', 'sglang-omni', 'ds4', 'tensorfold'})
+        self.assertNotIn('ds4', {m['id']: m for m in state['machines']}['head']['engines'])
+        with self.assertRaisesRegex(Conflict, '^DS4 is not installed on DGX Spark 1'):
+            await self.deck.start_control('load', {'model': self.DS4})
+        with self.assertRaisesRegex(Conflict, '^DS4 is not installed on DGX Spark 1'):
+            await s.enter_request(self.DS4, wait=False)
+        self.assertFalse(s.RT.requests)
+
+    async def test_the_runtime_configuration_is_parsed_once_however_often_admission_looks(self):
+        import yaml
+        with patch.object(yaml, 'safe_load', wraps=yaml.safe_load) as parse:
+            # One request waiting behind a model operation looks again each time the lane changes.
+            s.RT.requests['held'] = {'model': self.DS4, 'machine': 'head', 'task': None, 'deadline': s.now() + 100, 'cold': False, 'deckControl': True}
+            passes = []
+            listing = s.running
+            async def counted(**kwargs):
+                passes.append(1)
+                return await listing(**kwargs)
+            with patch.object(s, 'running', counted), patch.object(s, 'clear_other_domain', AsyncMock()):
+                waiting = asyncio.create_task(s.enter_request(support.SINGLE))
+                for _ in range(3):
+                    await asyncio.sleep(.05)
+                    async with s.RT.slots: s.RT.slots.notify_all()
+                await asyncio.sleep(.05)
+                del s.RT.requests['held']
+                async with s.RT.slots: s.RT.slots.notify_all()
+                ident, _ = await asyncio.wait_for(waiting, 3)
+            await s.finish_request(ident)
+            self.assertGreaterEqual(len(passes), 4)
+            self.assertEqual(list(s.missing_launchers()), [self.DS4])
+            self.assertEqual(parse.call_count, 1)
+            # A changed file is read again.
+            Path(s.FLEET.head['llamaSwap']['config']).write_text(yaml.safe_dump({'models': {self.DS4: {'cmd': sys.executable + ' -m http.server'}}}))
+            self.assertEqual(s.missing_launchers(), {})
+            self.assertEqual(parse.call_count, 2)
+
+    async def test_a_runtime_configuration_it_cannot_parse_judges_no_launcher(self):
+        config = Path(s.FLEET.head['llamaSwap']['config'])
+        for case, text in {
+            'a comment with an apostrophe in a multi-line command': f"models:\n  {self.DS4}:\n    cmd: |\n      # don't offload the projector\n      /missing/ds4-server --port ${{PORT}}\n",
+            'a model with an empty body': f"models:\n  {support.SINGLE}:\n  {self.DS4}:\n    cmd: llama-server --port ${{PORT}}\n",
+            'a half-saved file': f"models:\n  {self.DS4}:\n    cmd: \"/missing/ds4-server --port\n",
+            'a list at the top': "- a\n- b\n",
+            'a file that is not UTF-8': b"models:\n  m1:\n    cmd: /missing/\xff\xfe-server\n",
+        }.items():
+            with self.subTest(case):
+                config.write_bytes(text) if isinstance(text, bytes) else config.write_text(text); s.RT.catalog_at = 0
+                catalog = await s.catalog()
+                self.assertEqual({m['id']: m['available'] for m in catalog},
+                                 dict.fromkeys((self.DS4, support.SINGLE, 'qwen3-coder-next', 'qwen3.8-27b-nvfp4'), True))
+
+
+class ControlOutcomeTests(unittest.IsolatedAsyncioTestCase):
+    """What became of a model after a load or a reboot reaches the owner and survives a restart of the server."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); support.configure(Path(self.tmp.name).resolve())
+        self.patches = [patch.object(s, 'RT', s.Runtime()), patch.object(s, 'unload', AsyncMock(return_value=True)),
+                        patch.object(s, 'wait_for_memory', AsyncMock(return_value=True)), patch.object(s, 'clear_other_domain', AsyncMock())]
+        for p in self.patches: p.start()
+        def upstream(req):
+            if req.url.path == '/v1/models': return httpx.Response(200, json={'data': [{'id': support.SINGLE, 'status': {'value': 'unloaded'}}]})
+            if req.url.path == '/running': return httpx.Response(200, json={'running': []})
+            if req.url.path.startswith('/upstream/'): return httpx.Response(502)
+            raise AssertionError((req.method, req.url.path))
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+
+    async def asyncTearDown(self):
+        await s.RT.deck.close(); await s.RT.http.aclose()
+        for p in reversed(self.patches): p.stop()
+        self.tmp.cleanup()
+
+    async def launch_row(self):
+        s.RT.catalog_at = 0
+        return next(m for m in await s.launch_models() if m['id'] == support.SINGLE)
+
+    async def test_a_failed_load_still_reads_failed_after_a_restart(self):
+        operation = await s.deck_runtime().start_control('load', {'model': support.SINGLE})
+        for _ in range(200):
+            if operation['status'] != 'running': break
+            await asyncio.sleep(.02)
+        failure = (operation['status'], operation['error'])
+        self.assertEqual(failure, ('failed', 'This profile could not start. Check the selected model and context.'))
+        self.assertEqual(((row := await self.launch_row())['status'], row['error']), failure)
+        await s.RT.deck.close(); s.RT.deck = None  # The server restarts on the same state.
+        restarted = s.deck_runtime()
+        self.assertEqual(((row := await self.launch_row())['status'], row['error']), failure)
+        with patch.object(s, 'read_machine', AsyncMock(return_value={'online': True})), patch.object(restarted, 'disk_state', AsyncMock(return_value=[])):
+            state = await restarted.state()
+        self.assertEqual([(o['kind'], o['model'], o['status']) for o in state['operations']], [('load', support.SINGLE, 'failed')])
+
+    async def test_what_recovery_decided_is_in_the_state_and_alerted_once(self):
+        report = {'bootAt': 1796600000.0, 'updatedAt': 1796600060.0, 'queued': {'dual-5090': ['pc-qwen']}, 'restored': {'head': [MODEL]},
+                  'skipped': [{'lane': 'head', 'model': 'glm', 'reason': 'glm is no longer offered on head'}], 'gaveUp': [], 'gaveUpAt': None}
+        s.DB.set_setting('deck.recovery', json.dumps(report))
+        deck = s.deck_runtime()
+        with patch.object(s, 'read_machine', AsyncMock(return_value={'online': True})), patch.object(deck, 'disk_state', AsyncMock(return_value=[])):
+            self.assertEqual((await deck.state())['recovery'], report)
+        with patch.object(s, 'alert', return_value=True) as alert:
+            deck.alert_recovery(); deck.alert_recovery()
+            report.update(gaveUp=['dual-5090'], gaveUpAt=1796621600.0, queued={})
+            s.DB.set_setting('deck.recovery', json.dumps(report))
+            deck.alert_recovery()
+            await deck.close(); s.RT.deck = None  # A restart alerts nothing already sent.
+            s.deck_runtime().alert_recovery()
+        self.assertEqual(alert.call_args_list, [
+            call('recovery', 'After the reboot, recovery did not bring back every model: glm is no longer offered on head.'),
+            call('recovery', 'After the reboot, recovery did not bring back every model: it stopped six hours after the boot with dual-5090 still waiting.')])
+
+    async def test_a_profile_that_fails_after_it_started_names_its_download_and_why(self):
+        deck = s.deck_runtime(); artifact = 'c' * 24
+        rolled_back = 'The runtime did not discover the new profile. The change was rolled back.'
+        with patch.object(deck, 'prepare_metadata', AsyncMock()), patch.object(deck, 'profile_spec', return_value={'id': 'deck-' + '1' * 16, 'machine': 'head'}), \
+             patch.object(deck, 'install_profile', AsyncMock(side_effect=Conflict(rolled_back))):
+            operation = await deck.start_control('configure', {'artifactId': artifact, 'engine': 'llama.cpp', 'context': 8192})
+            for _ in range(200):
+                if operation['status'] != 'running': break
+                await asyncio.sleep(.02)
+        self.assertEqual((operation['kind'], operation['model'], operation['artifactId'], operation['status'], operation['error']),
+                         ('configure', '', artifact, 'failed', rolled_back))

@@ -1,4 +1,4 @@
-"""Ownlight's helper on the Mac Studio (stdlib; runs over SSH from the head's Ownlight server).
+"""Model Deck's helper on the Mac Studio (stdlib; runs over SSH from the head's Model Deck server).
 
 The head's server stays the only control surface. One command per call: read
 machine facts, mirror a model's metadata, or replace one llama-swap profile
@@ -8,21 +8,29 @@ import argparse
 import base64
 import json
 import os
+import plistlib
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from mac_memory import telemetry
 
 HOME = Path.home()
-ROOT = HOME / "models" / "ownlight"
-PROFILES = HOME / "ownlight" / "profiles"
+# The server looks for this file in ~/model-deck, or in ~/ownlight on a machine set up under the old name.
+FOLDER = "ownlight" if Path(__file__).resolve().parent.name == "ownlight" else "model-deck"
+ROOT = HOME / "models" / FOLDER
+PROFILES = HOME / FOLDER / "profiles"
 SWAP_BINARY = HOME / "llama-swap" / "llama-swap"
 SWAP_CONFIG = HOME / "llama-swap" / "config.yaml"
-LABEL = "dev.ownlight.llama-swap"
+LABEL = f"dev.{FOLDER}.llama-swap"
+AGENT = HOME / "Library" / "LaunchAgents" / (LABEL + ".plist")
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
 PROFILE = re.compile(r"^deck-[a-f0-9]{16}$")
 ARTIFACT = re.compile(r"^[a-f0-9]{24}$")
 METADATA = ("config.json", "generation_config.json", "tokenizer_config.json", "chat_template.jinja",
@@ -34,6 +42,51 @@ HEADER_LIMIT = 64 * 1024 * 1024
 def disk():
     usage = shutil.disk_usage(HOME)
     return {"total": usage.total, "free": usage.free}
+
+
+def swap_port():
+    """The port llama-swap's LaunchAgent tells it to listen on."""
+    with AGENT.open("rb") as file:
+        arguments = plistlib.load(file)["ProgramArguments"]
+    return int(arguments[arguments.index("-listen") + 1].rpartition(":")[2])
+
+
+def stopped_runtimes():
+    """Models llama-swap lists as ready whose runtime no longer listens on this Mac. When macOS kills a runtime to
+    reclaim memory, llama-swap can keep its row as ready, so the model reads as loaded and answers nothing. Empty when
+    llama-swap itself does not answer: the head already reads that machine as not serving."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{swap_port()}/running", timeout=3) as reply:
+            listing = json.load(reply)
+            rows = listing.get("running") if isinstance(listing, dict) else None
+    except (OSError, ValueError, KeyError, IndexError, TypeError, plistlib.InvalidFileException):
+        return []
+    if not isinstance(rows, list):
+        return []
+    stopped = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("state") != "ready" or not isinstance(row.get("proxy"), str):
+            continue
+        try:
+            proxy = urlsplit(row["proxy"])
+            host, port = proxy.hostname, proxy.port
+        except ValueError:
+            continue
+        if host not in LOOPBACK or not port or not PROFILE.fullmatch(str(row.get("model"))):
+            continue
+        # create_connection("localhost") only reports its last error. A refused IPv6
+        # socket must not hide a busy IPv4 listener (or the other way around).
+        for address in (("127.0.0.1", "::1") if host == "localhost" else (host,)):
+            try:
+                socket.create_connection((address, port), timeout=1).close()
+            except ConnectionRefusedError:
+                continue
+            except OSError:
+                pass  # Slow or uncertain is not stopped.
+            break
+        else:
+            stopped.append(row["model"])
+    return stopped
 
 
 def validate():
@@ -151,7 +204,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "telemetry":
-            result = telemetry()
+            result = {**telemetry(), "stoppedRuntimes": stopped_runtimes()}
         elif args.command == "disk":
             result = disk()
         elif args.command == "reload":

@@ -412,10 +412,10 @@ export function Discover({
     void Promise.resolve(
       context.registerTool(
         {
-          name: 'search_ownlight',
+          name: 'search_model_deck',
           title: 'Search models',
           description:
-            'Search Hugging Face and display matching models in Ownlight. Does not download or load a model.',
+            'Search Hugging Face and display matching models in Model Deck. Does not download or load a model.',
           inputSchema: {
             type: 'object',
             properties: { query: { type: 'string', maxLength: 300 } },

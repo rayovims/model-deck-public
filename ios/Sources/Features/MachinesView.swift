@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Mirrors the web client's Machines view (ownlight/components/machines.tsx):
+/// Mirrors the web client's Machines view (model-deck/components/machines.tsx):
 /// every machine the guard reports, grouped the way models use them, with its
 /// memory, load, the models that run only there and the downloads heading to it.
 /// Machines are added on Spark 1, never from the phone.
@@ -21,23 +21,25 @@ struct MachinesView: View {
                                 switch section {
                                 case .group(let group, let members):
                                     GroupSection(group: group, members: members, state: state, fleet: fleet)
+                                        .opensMachines(section)
                                 case .machine(let machine):
                                     StandaloneSection(machine: machine, state: state, fleet: fleet)
+                                        .opensMachines(section)
                                 }
                             }
                             FleetDownloads(fleet: fleet, state: state)
                             if state.machineRegistry != nil {
-                                AddMachineSection(state: state, fleet: fleet).id(Self.addMachineAnchor)
+                                AddMachineSection(fleet: fleet).id(Self.addMachineAnchor)
                             }
                             if !state.operations.isEmpty { operations(state.operations, fleet: fleet) }
                         } else {
                             EmptyState(title: "No machines reported",
-                                       message: "The guard on \(fleet.label("head")) has not reported any machines or disks. Check that it is running, then retry the connection.",
+                                       message: "Model Deck on \(fleet.label("head")) has not reported any machines or disks. Check that it is running, then retry the connection.",
                                        symbol: "server.rack")
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
+                    .padding(.top, 16)
                     .padding(.bottom, 40)
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -90,6 +92,95 @@ struct MachinesView: View {
                                             color: operation.status == "failed" ? DeckTheme.error : DeckTheme.muted)
                             })
                 }
+            }
+        }
+    }
+}
+
+private struct OpensMachines: ViewModifier {
+    @Environment(DeckStore.self) private var store
+    @Environment(\.deckPane) private var pane
+    let section: FleetSection
+
+    func body(content: Content) -> some View {
+        if pane == .list {
+            let opened = store.shownMachineSection?.id == section.id
+            let shape = RoundedRectangle(cornerRadius: DeckTheme.groupRadius + 10, style: .continuous)
+            content
+                .padding(10)
+                .overlay { shape.strokeBorder(opened ? DeckTheme.borderStrong : Color.clear, lineWidth: 1) }
+                .padding(.horizontal, -10)
+                .contentShape(Rectangle())
+                .onTapGesture { store.open.machine = section.id }
+                .accessibilityAction(named: "Show requests and profiles") { store.open.machine = section.id }
+                .accessibilityAddTraits(opened ? .isSelected : [])
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    /// In a split, a tap anywhere on the machines' section shows them in the other pane.
+    func opensMachines(_ section: FleetSection) -> some View { modifier(OpensMachines(section: section)) }
+}
+
+/// The other pane beside Machines: what is asked of these machines now, what they
+/// render, and every profile that runs on them.
+struct MachineSectionDetail: View {
+    @Environment(DeckStore.self) private var store
+    let section: FleetSection
+
+    private var machines: [FleetMachine] {
+        switch section {
+        case .group(_, let members): return members
+        case .machine(let machine): return [machine]
+        }
+    }
+
+    private var label: String {
+        switch section {
+        case .group(let group, _): return group.label
+        case .machine(let machine): return machine.label
+        }
+    }
+
+    var body: some View {
+        let fleet = store.fleet
+        let ids = machines.map(\.id)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if let state = store.state {
+                    MachineRequests(label: label, machines: ids, lane: state.lane(for: ids), state: state, fleet: fleet)
+                    StudioActivity(machines: machines, lane: state.lane(for: ids))
+                    let models = state.models.filter { fleet.modelMachineIDs($0).contains(where: ids.contains) }
+                    let loaded = models.filter { active(state, $0) }
+                    let resting = models.filter { !active(state, $0) }
+                    if models.isEmpty {
+                        EmptyState(title: "No profiles for \(label)",
+                                   message: "Download a model to it from Discover, then create a runtime profile.", symbol: "square.stack.3d.up")
+                    }
+                    if !loaded.isEmpty { profiles("Loaded", loaded, loaded: true) }
+                    if !resting.isEmpty { profiles("On disk", resting, loaded: false) }
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 40)
+            .frame(maxWidth: 700, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .keepsPlace(section.id)
+        .refreshable { await store.refresh() }
+        .background(DeckTheme.background)
+        .navigationTitle(label)
+        .navigationBarTitleDisplayMode(.inline)
+        .deckNavigationBar()
+        .accessibilityIdentifier("machine-detail")
+    }
+
+    private func profiles(_ title: String, _ models: [DeckModel], loaded: Bool) -> some View {
+        LibraryShelf(title: title, detail: DeckFormat.count(models.count, "profile", "profiles")) {
+            ForEach(Array(models.enumerated()), id: \.element.id) { index, model in
+                ModelLibraryRow(model: model, loaded: loaded, divider: index < models.count - 1)
             }
         }
     }
@@ -170,6 +261,7 @@ private struct MonoReading: View {
 }
 
 private struct GroupSection: View {
+    @Environment(\.deckPane) private var pane
     let group: FleetGroup
     let members: [FleetMachine]
     let state: DeckState
@@ -210,8 +302,10 @@ private struct GroupSection: View {
             }
             SectionFooter(parts: [profileNote(all, state: state, machine: nil), storageNote(members)].compactMap { $0 },
                           offersLibrary: true)
-            MachineRequests(label: group.label, machines: group.members, lane: state.lane(for: group.members), state: state, fleet: fleet)
-            StudioActivity(machines: members, lane: state.lane(for: group.members))
+            if pane == .single {
+                MachineRequests(label: group.label, machines: group.members, lane: state.lane(for: group.members), state: state, fleet: fleet)
+                StudioActivity(machines: members, lane: state.lane(for: group.members))
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("fleet-group-\(group.id)")
@@ -219,6 +313,7 @@ private struct GroupSection: View {
 }
 
 private struct StandaloneSection: View {
+    @Environment(\.deckPane) private var pane
     let machine: FleetMachine
     let state: DeckState
     let fleet: Fleet
@@ -246,8 +341,10 @@ private struct StandaloneSection: View {
             }
             SectionFooter(parts: [profileNote(own, state: state, machine: machine), storageNote([machine])].compactMap { $0 },
                           offersLibrary: !(resting && own.isEmpty))
-            MachineRequests(label: machine.label, machines: [machine.id], lane: state.lane(for: [machine.id]), state: state, fleet: fleet)
-            StudioActivity(machines: [machine], lane: state.lane(for: [machine.id]))
+            if pane == .single {
+                MachineRequests(label: machine.label, machines: [machine.id], lane: state.lane(for: [machine.id]), state: state, fleet: fleet)
+                StudioActivity(machines: [machine], lane: state.lane(for: [machine.id]))
+            }
         }
     }
 }
@@ -902,7 +999,6 @@ private struct MachineDownloads: View {
 }
 
 private struct AddMachineSection: View {
-    let state: DeckState
     let fleet: Fleet
     @State private var name = ""
     @State private var label = ""
@@ -934,21 +1030,19 @@ private struct AddMachineSection: View {
         VStack(alignment: .leading, spacing: 12) {
             ScreenSection("Add a machine") { EmptyView() }
             VStack(alignment: .leading, spacing: 12) {
-                Text("Machines are added on \(head), not from the phone. The guard reads its machine list from a file on \(head), so no phone or browser session can grant a machine access to your rack.")
+                Text("Machines are added on \(head), not from the phone. The server reads its machine list from a file on \(head), so no phone or browser session can grant a machine access to your rack.")
                     .font(.deck(.subheadline)).foregroundStyle(DeckTheme.muted).fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 8) {
                     if windows {
-                        step(1, "Install a CUDA build of llama.cpp, llama-swap and Python on the PC, copy deck_pc.py and deck_transfer.py into its ownlight folder, and let llama-swap through Windows Firewall for this network.")
+                        step(1, "Install a CUDA build of llama.cpp, llama-swap and Python on the PC, copy deck_pc.py and deck_transfer.py into its model-deck folder, and let llama-swap through Windows Firewall for this network.")
                         step(2, "Authorize \(head)’s SSH key\(user.isEmpty ? "" : " for \(user)") on the PC, in administrators_authorized_keys for an administrator account.")
                         step(3, "Turn on Wake on Magic Packet for its network adapter, so \(head) can wake it from sleep.")
                     } else {
                         step(1, "Set up llama-swap and the MLX environment on the Mac the same way as the \(fleet.label("m3-ultra")).")
                         step(2, "Authorize \(head)’s SSH key\(user.isEmpty ? "" : " for \(user)") on the Mac.")
                     }
-                    step(windows ? 4 : 3, state.machineRegistry == "environment"
-                         ? "Create machines.json on \(head) with your current machines and this entry. Until that file exists, the guard reads its machines from environment settings."
-                         : "Add the entry to machines.json on \(head).")
-                    step(windows ? 5 : 4, "Restart the guard when no request is running. Loaded models stay loaded across the restart; requests in flight are cut.")
+                    step(windows ? 4 : 3, "Add the entry to machines in ~/.config/model-deck/config.json on \(head).")
+                    step(windows ? 5 : 4, "Restart the Model Deck server when no request is running. Loaded models stay loaded across the restart; requests in flight are cut.")
                 }
             }
             .padding(.horizontal, 4)
@@ -977,7 +1071,7 @@ private struct AddMachineSection: View {
                 if windows {
                     field("python", "Python on the PC", placeholder: MachineRegistryDraft.pythonExample, text: $python)
                     field("home", "Home folder", placeholder: "C:/Users/name", text: $home)
-                    field("models", "Model storage folder", placeholder: "D:/ownlight/models", text: $models)
+                    field("models", "Model storage folder", placeholder: "D:/model-deck/models", text: $models)
                     field("mac", "Wake-on-LAN MAC address", placeholder: "00:00:5e:00:53:01", text: $mac)
                     field("broadcast", "Network broadcast address", placeholder: "192.168.1.255", text: $broadcast, divider: false)
                 } else {
@@ -1003,7 +1097,7 @@ private struct AddMachineSection: View {
                 }
                 .buttonStyle(.deckProminent).accessibilityIdentifier("copy-registry-entry")
             } else {
-                Text("Fill in every field to produce the entry for machines.json.")
+                Text("Fill in every field to produce the entry for config.json.")
                     .font(.deck(.footnote)).foregroundStyle(DeckTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
@@ -1133,7 +1227,7 @@ struct MachineRegistryDraft {
             : label.count > 40 ? "Shorten the short label to 40 characters. It has \(label.count)."
             : id.range(of: Self.registryID, options: .regularExpression) == nil
                 ? (id.count < 2 ? "Use at least 2 letters or digits in the short label. They form the machine id."
-                   : "The machine id \(id) has \(id.count) characters and the guard allows 32. Shorten the short label.")
+                   : "The machine id \(id) has \(id.count) characters and the server allows 32. Shorten the short label.")
             : sameLabel.map { "\($0.name) already uses this label." }
             ?? sameID.map { "\($0.name) already uses the id \(id). Choose another short label." }
             ?? (id == "both" || fleet.groups.contains { $0.id == id } ? "The id \(id) is reserved for a machine group. Choose another short label." : "")
@@ -1147,12 +1241,12 @@ struct MachineRegistryDraft {
         } else {
             errors["python"] = !python.hasPrefix("/") ? "Enter the absolute path of the Python that runs MLX on the Mac."
                 : python.range(of: Self.remotePath, options: .regularExpression) == nil
-                    ? "Use only letters, digits and . _ + - / in the Python path. The guard passes it to a shell over SSH, so spaces and other symbols are refused."
+                    ? "Use only letters, digits and . _ + - / in the Python path. The server passes it to a shell over SSH, so spaces and other symbols are refused."
                 : python.split(separator: "/").contains("..") ? "Remove the .. segments and enter the direct path to the Python that runs MLX." : ""
         }
         errors["home"] = windows ? Self.windowsPathError(home.trimmingCharacters(in: .whitespaces), "the PC user’s home folder", "C:/Users/name") : ""
         errors["models"] = windows
-            ? Self.windowsPathError(models.trimmingCharacters(in: .whitespaces), "the folder that holds downloaded models", "D:/ownlight/models") : ""
+            ? Self.windowsPathError(models.trimmingCharacters(in: .whitespaces), "the folder that holds downloaded models", "D:/model-deck/models") : ""
         errors["mac"] = windows && mac.trimmingCharacters(in: .whitespaces).range(of: Self.macAddress, options: [.regularExpression, .caseInsensitive]) == nil
             ? "Enter the network adapter’s MAC address as six hex pairs, such as 00:00:5e:00:53:01." : ""
         errors["broadcast"] = windows && broadcast.trimmingCharacters(in: .whitespaces).range(of: Self.ipv4, options: .regularExpression) == nil
@@ -1182,7 +1276,7 @@ struct MachineRegistryDraft {
         let hostinfo = at.map { String(netloc[netloc.index(after: $0)...]) } ?? netloc
         let credentials = at.map { String(netloc[..<$0]) } ?? ""
         if !credentials.replacingOccurrences(of: ":", with: "").isEmpty {
-            return "Remove the user name and password from the llama-swap URL. The guard refuses credentials in it."
+            return "Remove the user name and password from the llama-swap URL. The server refuses credentials in it."
         }
         var host = ""
         var port = ""
@@ -1209,7 +1303,7 @@ struct MachineRegistryDraft {
             return "Add the port llama-swap listens on after the host, a number up to 65535, such as http://host:9293."
         }
         if rest.range(of: #"^/?\??#?$"#, options: .regularExpression) == nil {
-            return "Remove \(rest) after the port. The guard needs only the scheme, host and port, such as http://host:9293."
+            return "Remove \(rest) after the port. The server needs only the scheme, host and port, such as http://host:9293."
         }
         return ""
     }

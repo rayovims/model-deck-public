@@ -8,7 +8,7 @@ import {
   studioMediaPath,
   upstreamError,
 } from '../lib/proxy-policy';
-const origin = 'https://ownlight.example';
+const origin = 'https://model-deck.example';
 const name = 'Bench Rig';
 function request(
   method = 'GET',
@@ -32,7 +32,7 @@ void test('only the authenticated owner is admitted', () => {
   assert.throws(
     () =>
       authorize(
-        { email: 'other@example.com' },
+        'other@example.com',
         'owner@example.com',
         request(),
         origin,
@@ -41,28 +41,20 @@ void test('only the authenticated owner is admitted', () => {
     { status: 403 },
   );
   assert.throws(
-    () =>
-      authorize({ email: 'owner@example.com' }, '', request(), origin, name),
+    () => authorize('owner@example.com', '', request(), origin, name),
     { status: 403 },
   );
-  authorize(
-    { email: 'OWNER@example.com' },
-    'owner@example.com',
-    request(),
-    origin,
-    name,
-  );
+  authorize('OWNER@example.com', 'owner@example.com', request(), origin, name);
 });
 void test('all mutations require the expected Origin and JSON', () => {
   for (const method of ['POST', 'PUT', 'DELETE']) {
-    assert.throws(
-      () => authorize({ email: 'o' }, 'o', request(method), origin, name),
-      { status: 403 },
-    );
+    assert.throws(() => authorize('o', 'o', request(method), origin, name), {
+      status: 403,
+    });
     assert.throws(
       () =>
         authorize(
-          { email: 'o' },
+          'o',
           'o',
           request(method, { origin: 'https://evil.example' }),
           origin,
@@ -71,7 +63,7 @@ void test('all mutations require the expected Origin and JSON', () => {
       { status: 403 },
     );
     authorize(
-      { email: 'o' },
+      'o',
       'o',
       request(method, { origin, 'content-type': 'application/json' }),
       origin,
@@ -81,7 +73,7 @@ void test('all mutations require the expected Origin and JSON', () => {
   assert.throws(
     () =>
       authorize(
-        { email: 'o' },
+        'o',
         'o',
         request('POST', { origin, 'content-type': 'text/plain' }),
         origin,
@@ -108,6 +100,8 @@ void test('proxy cannot call customer, lease, shell, or arbitrary bridge routes'
       assert.equal(permittedPath(method, path), false, path);
   for (const [method, path] of [
     ['GET', 'state'],
+    ['GET', 'usage'],
+    ['PUT', 'usage/settings'],
     ['GET', 'hub/search'],
     ['GET', 'requests/' + 'a'.repeat(24)],
     ['POST', 'models/configure'],
@@ -131,7 +125,7 @@ void test('a rejected bridge credential names the key, not the owner sign-in', (
     const failure = upstreamError(status, 'Authentication required.', name);
     assert.equal(failure.status, 502);
     assert.match(failure.message, /Bench Rig’s bridge credential/);
-    assert.match(failure.message, /OWNLIGHT_BRIDGE_KEY/);
+    assert.match(failure.message, /MODEL_DECK_BRIDGE_KEY/);
   }
   assert.deepEqual(upstreamError(409, 'Unload a model first.', name), {
     status: 409,

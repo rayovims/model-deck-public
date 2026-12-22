@@ -5,8 +5,8 @@ from pathlib import Path
 
 import httpx
 
-from ownlight_orchestrator.preview import Previews
-from ownlight_orchestrator.workspace import TaskError, command, git
+from model_deck_orchestrator.preview import Previews
+from model_deck_orchestrator.workspace import TaskError, command, git
 
 
 class PreviewTests(unittest.IsolatedAsyncioTestCase):

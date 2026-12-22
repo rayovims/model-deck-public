@@ -10,9 +10,7 @@ export function authReturnTo(value: unknown): string {
       path.includes('\\') ||
       Array.from(path).some((char) => char.charCodeAt(0) < 32) ||
       path.startsWith('//') ||
-      /^\/(?:api|sign-in|signin-with-chatgpt|signout-with-chatgpt|callback)(?:\/|$)/.test(
-        path,
-      )
+      /^\/(?:api|sign-in)(?:\/|$)/.test(path)
     )
       return '/';
     return url.pathname + url.search + url.hash;

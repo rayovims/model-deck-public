@@ -9,8 +9,8 @@ from unittest.mock import AsyncMock
 
 import httpx
 
-from ownlight_orchestrator.service import Controller
-from ownlight_orchestrator.workspace import TaskError
+from model_deck_orchestrator.service import Controller
+from model_deck_orchestrator.workspace import TaskError
 
 
 class WakeTests(unittest.IsolatedAsyncioTestCase):
@@ -20,7 +20,7 @@ class WakeTests(unittest.IsolatedAsyncioTestCase):
         self.c = Controller(root, {'sandboxImage': 'fixture', 'guardUrl': 'http://fixture',
             'hermesPython': sys.executable, 'hermesSource': str(root),
             'hostCommandsEnabled': True, 'hostMachine': 'main'}, 'test-key')
-        (root / '.ownlight-revision').write_text('fixture')
+        (root / '.model-deck-revision').write_text('fixture')
         self.project = await self.c.import_project({'kind': 'assistant', 'name': 'Wake diagnostic'})
         self.state = {'residentModels': True, 'running': ['brain', 'unrelated'], 'operations': [], 'models': [
             {'id': ident, 'machine': pc, 'nodes': 1, 'status': 'loaded' if ident in ('brain', 'unrelated') else 'offline',
@@ -42,7 +42,7 @@ class WakeTests(unittest.IsolatedAsyncioTestCase):
                     if state['machines'][1]['online']:
                         self.catalog_lag -= 1
                 return httpx.Response(200, json=state)
-            path = request.url.path.removeprefix('/bridge/ownlight/')
+            path = request.url.path.removeprefix('/bridge/model-deck/')
             body = json.loads(request.content)
             self.actions.append((path, body))
             if self.mode == 'null-answer':
@@ -165,7 +165,7 @@ class WakeTests(unittest.IsolatedAsyncioTestCase):
             await self.c.create(self.request())
         self.state['locked'] = False
         self.state['machines'][1]['power']['control'] = False
-        with self.assertRaisesRegex(TaskError, 'cannot be woken by Ownlight'):
+        with self.assertRaisesRegex(TaskError, 'cannot be woken by Model Deck'):
             await self.c.create(self.request())
         self.state['machines'][1]['power']['state'] = 'awake'
         with self.assertRaisesRegex(TaskError, 'not ready'):
@@ -196,7 +196,7 @@ class WakeTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_object_server_answers_are_task_errors(self):
         self.mode = 'null-answer'
         row = await self.finish(await self.c.create(self.request()))
-        self.assertIn('The Ownlight server answered unexpectedly', row['error'])
+        self.assertIn('The Model Deck server answered unexpectedly', row['error'])
         self.c.hermes.execute.assert_not_awaited()
         self.state = ['not', 'an', 'object']
         with self.assertRaisesRegex(TaskError, 'answered unexpectedly'):

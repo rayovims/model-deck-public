@@ -8,7 +8,7 @@ from unittest.mock import patch, AsyncMock
 import support
 import test_deck as fixture
 from support import s, Conflict
-from ownlight_server import recipes
+from model_deck_server import recipes
 
 QWEN_ARTIFACT = '5351898c7090fd1eb111b8ac'
 QWEN_REVISION = 'fc694b54fb0174e0913e6adf86691ef85a4ead47'
@@ -140,16 +140,15 @@ class RecipeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Conflict): self.deck.config_entry(row)
         with self.assertRaises(Conflict): self.deck.profile_spec(data)
 
-    async def test_worker_deletion_reviews_and_removes_dependent_pair_profile_only(self):
+    async def test_worker_deletion_is_refused_while_the_pair_profile_needs_it(self):
         row = self.deck.profile_spec(self.prepare())
         self.deck.db.put('profiles', row['id'], row)
-        preview = await self.deck.preview_delete('managed-' + QWEN_ARTIFACT + '-worker')
-        self.assertEqual(preview['profiles'], [row['id']])
         with patch.object(self.deck, 'remove_profile', AsyncMock()) as remove, \
              patch.object(self.deck, 'delete_artifact', AsyncMock()) as delete:
-            await self.deck.delete_storage(preview['token'])
-            remove.assert_awaited_once_with(row['id'])
-            delete.assert_awaited_once_with(QWEN_ARTIFACT, destination='worker')
+            with self.assertRaisesRegex(Conflict, "two-Spark runtime"):
+                await self.deck.preview_delete('managed-' + QWEN_ARTIFACT + '-worker')
+            remove.assert_not_awaited()
+            delete.assert_not_awaited()
 
 
 if __name__ == '__main__':

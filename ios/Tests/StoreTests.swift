@@ -1,7 +1,22 @@
 import XCTest
-@testable import Ownlight
+@testable import ModelDeck
 
 final class StoreTests: XCTestCase {
+    @MainActor
+    func testAnAddressSavedByAnEarlierReleaseIsStillRead() {
+        let defaults = UserDefaults.standard
+        let keys = [DeckStore.serverURLKey, "ownlight.serverURL", "modelDeck.serverURL"]
+        let previous = keys.map { defaults.string(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { defaults.set(value, forKey: key) } }
+        for key in keys { defaults.removeObject(forKey: key) }
+        XCTAssertEqual(DeckStore().connectionURL, "")
+        defaults.set("https://oldest.invalid", forKey: "modelDeck.serverURL")
+        defaults.set("https://earlier.invalid/bridge/ownlight", forKey: "ownlight.serverURL")
+        XCTAssertEqual(DeckStore().connectionURL, "https://earlier.invalid/bridge/ownlight")
+        defaults.set("https://current.invalid/bridge/model-deck", forKey: DeckStore.serverURLKey)
+        XCTAssertEqual(DeckStore().connectionURL, "https://current.invalid/bridge/model-deck")
+    }
+
     @MainActor
     func testMaterializingADraftKeepsItsContextUntilTheOwnerChangesConversation() async throws {
         let store = DeckStore()
@@ -38,17 +53,17 @@ final class StoreTests: XCTestCase {
         let fixture = try await makeFixture()
         StoreURLProtocol.fixture = fixture
         let defaults = UserDefaults.standard
-        let previousURL = defaults.object(forKey: "ownlight.serverURL")
+        let previousURL = defaults.object(forKey: DeckStore.serverURLKey)
         defer {
             StoreURLProtocol.fixture = nil
-            if let previousURL { defaults.set(previousURL, forKey: "ownlight.serverURL") }
-            else { defaults.removeObject(forKey: "ownlight.serverURL") }
+            if let previousURL { defaults.set(previousURL, forKey: DeckStore.serverURLKey) }
+            else { defaults.removeObject(forKey: DeckStore.serverURLKey) }
         }
         var snapshot = fixture.oldState
         snapshot.running = [snapshot.models[1].id]
         try fixture.updateState(snapshot)
         let store = DeckStore(makeAPI: makeAPI)
-        await store.connect(url: "https://new-fixture.invalid/bridge/ownlight", token: "fixture-selection-key", save: false)
+        await store.connect(url: "https://new-fixture.invalid/bridge/model-deck", token: "fixture-selection-key", save: false)
         XCTAssertTrue(store.isConnected)
         XCTAssertEqual(store.selectedModelID, snapshot.models[1].id)
     }
@@ -64,7 +79,7 @@ final class StoreTests: XCTestCase {
         let third = snapshot.models[2].id
         try fixture.updateState(snapshot)
         let store = DeckStore()
-        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/ownlight")!, "fixture-selection-key")
+        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/model-deck")!, "fixture-selection-key")
         store.isConnected = true
         await store.refresh()
         XCTAssertEqual(store.selectedModelID, first)
@@ -117,19 +132,19 @@ final class StoreTests: XCTestCase {
         #if targetEnvironment(simulator)
         let previousKey = try KeychainStore.load()
         let defaults = UserDefaults.standard
-        let previousURL = defaults.object(forKey: "ownlight.serverURL")
+        let previousURL = defaults.object(forKey: DeckStore.serverURLKey)
         defer {
             if let previousKey { try? KeychainStore.save(previousKey) }
             else { try? KeychainStore.delete() }
-            if let previousURL { defaults.set(previousURL, forKey: "ownlight.serverURL") }
-            else { defaults.removeObject(forKey: "ownlight.serverURL") }
+            if let previousURL { defaults.set(previousURL, forKey: DeckStore.serverURLKey) }
+            else { defaults.removeObject(forKey: DeckStore.serverURLKey) }
             StoreURLProtocol.fixture = nil
         }
         let fixture = try await makeFixture()
         StoreURLProtocol.fixture = fixture
         fixture.offline = true
-        let url = "https://new-fixture.invalid/bridge/ownlight"
-        defaults.set(url, forKey: "ownlight.serverURL")
+        let url = "https://new-fixture.invalid/bridge/model-deck"
+        defaults.set(url, forKey: DeckStore.serverURLKey)
         try KeychainStore.save("fixture-saved-retry-key-never-live")
         let store = DeckStore(makeAPI: makeAPI)
 
@@ -194,13 +209,13 @@ final class StoreTests: XCTestCase {
         StoreURLProtocol.fixture = fixture
         defer { StoreURLProtocol.fixture = nil }
         let defaults = UserDefaults.standard
-        let savedURL = defaults.object(forKey: "ownlight.serverURL")
+        let savedURL = defaults.object(forKey: DeckStore.serverURLKey)
         defer {
-            if let savedURL { defaults.set(savedURL, forKey: "ownlight.serverURL") }
-            else { defaults.removeObject(forKey: "ownlight.serverURL") }
+            if let savedURL { defaults.set(savedURL, forKey: DeckStore.serverURLKey) }
+            else { defaults.removeObject(forKey: DeckStore.serverURLKey) }
         }
         let store = DeckStore(makeAPI: makeAPI)
-        store.api = makeAPI(URL(string: "https://old-fixture.invalid/bridge/ownlight")!, "fixture-old-key")
+        store.api = makeAPI(URL(string: "https://old-fixture.invalid/bridge/model-deck")!, "fixture-old-key")
         store.state = fixture.oldState
         store.selectedModelID = fixture.oldState.models[0].id
         store.isConnected = true
@@ -209,14 +224,14 @@ final class StoreTests: XCTestCase {
         let oldRefresh = Task { await store.refresh() }
         try await waitForOldRequest(fixture)
         XCTAssertTrue(store.isRefreshing)
-        await store.connect(url: "https://new-fixture.invalid/bridge/ownlight", token: "fixture-new-key", save: false)
+        await store.connect(url: "https://new-fixture.invalid/bridge/model-deck", token: "fixture-new-key", save: false)
         XCTAssertEqual(store.state?.models.first?.id, "demo-new-server")
         XCTAssertFalse(store.isRefreshing, "The previous API's refresh flag must not block the new API")
         await oldRefresh.value
 
         XCTAssertEqual(store.state?.models.first?.id, "demo-new-server", "An older API response must never replace the new workspace")
         XCTAssertEqual(store.selectedModelID, "demo-new-server")
-        XCTAssertEqual(store.connectionURL, "https://new-fixture.invalid/bridge/ownlight")
+        XCTAssertEqual(store.connectionURL, "https://new-fixture.invalid/bridge/model-deck")
         XCTAssertTrue(store.isReachable)
         XCTAssertFalse(store.isBusy)
         XCTAssertFalse(store.isRefreshing)
@@ -231,7 +246,7 @@ final class StoreTests: XCTestCase {
         let store = DeckStore(makeAPI: makeAPI)
         let priorURL = store.connectionURL
         let connecting = Task {
-            await store.connect(url: "https://old-fixture.invalid/bridge/ownlight", token: "fixture-never-committed-key", save: false)
+            await store.connect(url: "https://old-fixture.invalid/bridge/model-deck", token: "fixture-never-committed-key", save: false)
         }
         try await waitForOldRequest(fixture)
         await store.exploreDemo()
@@ -374,7 +389,7 @@ final class StoreTests: XCTestCase {
         StoreURLProtocol.fixture = fixture
         defer { StoreURLProtocol.fixture = nil }
         let store = DeckStore()
-        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/ownlight")!, "fixture-power-key")
+        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/model-deck")!, "fixture-power-key")
         store.isConnected = true
         store.isReachable = true
         store.state = try JSONDecoder().decode(DeckState.self, from: before)
@@ -407,7 +422,7 @@ final class StoreTests: XCTestCase {
         StoreURLProtocol.fixture = fixture
         defer { StoreURLProtocol.fixture = nil }
         let store = DeckStore()
-        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/ownlight")!, "fixture-tasks-key")
+        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/model-deck")!, "fixture-tasks-key")
         store.isConnected = true
         store.isReachable = true
         let poll = Task { await store.refresh() }
@@ -454,7 +469,7 @@ final class StoreTests: XCTestCase {
         StoreURLProtocol.fixture = fixture
         defer { StoreURLProtocol.fixture = nil }
         let store = DeckStore()
-        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/ownlight")!, "fixture-cadence-key")
+        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/model-deck")!, "fixture-cadence-key")
         store.isConnected = true
         store.isReachable = true
         store.chat = chat
@@ -643,7 +658,7 @@ final class StoreTests: XCTestCase {
         }
         StoreURLProtocol.fixture = fixture
         defer { StoreURLProtocol.fixture = nil }
-        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/ownlight")!, "fixture-deletion-key")
+        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/model-deck")!, "fixture-deletion-key")
         let refused = await store.deleteChat(chat.id)
         XCTAssertFalse(refused)
         XCTAssertEqual(store.chat, chat)
@@ -671,7 +686,7 @@ final class StoreTests: XCTestCase {
         StoreURLProtocol.fixture = fixture
         defer { StoreURLProtocol.fixture = nil }
         let store = DeckStore()
-        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/ownlight")!, "fixture-deletion-key")
+        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/model-deck")!, "fixture-deletion-key")
         store.isConnected = true
         store.isReachable = true
         store.chat = chat
@@ -715,7 +730,7 @@ final class StoreTests: XCTestCase {
         StoreURLProtocol.fixture = fixture
         defer { StoreURLProtocol.fixture = nil }
         let store = DeckStore()
-        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/ownlight")!, "fixture-stale-chat-key")
+        store.api = makeAPI(URL(string: "https://new-fixture.invalid/bridge/model-deck")!, "fixture-stale-chat-key")
         store.isConnected = true
         store.isReachable = true
         store.chat = before

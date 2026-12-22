@@ -1,29 +1,30 @@
 # Design
 
-Ownlight is a desktop workspace for AI running on the owner's hardware. The
+Model Deck is a desktop workspace for AI running on the owner's hardware. The
 web client uses the full available display; the native iOS app supplies the
 phone experience. Both share the open O identity and neutral, high-contrast
 palette. Desktop panes keep navigation, work and live readings visible together.
 
 ## Colour
 
-Dark only, with a strictly neutral ramp and one blue accent. The source of
+Dark only, with a slate-tinted neutral ramp and one off-white accent. The logo’s
+coral belongs to the mark alone. The source of
 truth is `app/styles/tokens.css`; iOS uses the matching `DeckTheme` values.
 
 | Token          | Hex     | Job                                     |
 | -------------- | ------- | --------------------------------------- |
-| `--canvas`     | #0A0A0A | workspace ground                        |
-| `--panel`      | #171717 | grouped controls and detail panes       |
-| `--raised`     | #252525 | selections and hover                    |
-| `--hole`       | #000000 | inputs and code                         |
-| `--hairline`   | #343434 | dividers                                |
-| `--tick`       | #707070 | instrument scales                       |
-| `--text`       | #F5F5F5 | primary text                            |
-| `--text-2`     | #D4D4D4 | secondary emphasis                      |
-| `--text-muted` | #A3A3A3 | labels                                  |
-| `--text-faint` | #858585 | tertiary text on canvas                 |
-| `--signal`     | #78A9FF | actions, focus, selection, live needles |
-| `--on-signal`  | #000000 | text on blue                            |
+| `--canvas`     | #0E1114 | workspace ground                        |
+| `--panel`      | #14171B | grouped controls and detail panes       |
+| `--raised`     | #20252B | selections and hover                    |
+| `--hole`       | #0A0C0E | inputs and code                         |
+| `--hairline`   | #2E353C | dividers                                |
+| `--tick`       | #6B747D | instrument scales                       |
+| `--text`       | #F2F4F5 | primary text                            |
+| `--text-2`     | #CFD4D9 | secondary emphasis                      |
+| `--text-muted` | #A1A9B1 | labels                                  |
+| `--text-faint` | #858E97 | tertiary text on canvas                 |
+| `--signal`     | #F2F4F5 | actions, focus, selection, live needles |
+| `--on-signal`  | #14171B | text on the signal                      |
 
 There are no gradients, glows or decorative shadows. State keeps a shape and
 text label as well as colour. Surface differences and quiet borders establish
@@ -59,7 +60,7 @@ Browser surfaces are themed from the palette — scrollbar, caret, `::selection`
 
 ## Layout
 
-Desktop is a 232px rail on the canvas: brand mark, seven destinations (Chat, Tasks, Library, Machines, Create, Discover, Developer), then the fleet as written instrument rows with lane activity, then Downloads, Settings and the connection line at the foot. There is no top bar. The view opens with its large title and grouped panels.
+Desktop is a 232px rail on the canvas: brand mark, nine destinations (Chat, Tasks, Library, Machines, Create, Voice, Discover, Developer, Usage), then the fleet as written instrument rows with lane activity, then Downloads, Settings and the connection line at the foot. There is no top bar. The view opens with its large title and grouped panels.
 
 Desktop workspaces have no outer maximum width. Prose retains its readable measure; lists and detail panes fill the available space.
 
@@ -70,9 +71,11 @@ Every desk view holds its height and its panes scroll inside; the page itself sc
 - **Machines** is one row of tiles, one per machine (mark, name and kind, the free memory as the figure, activity and readings), and the chosen machine's panel beneath: identity, free memory, facts and its power control on the left; its models with Open chat, downloads heading to it and its requests on the right. Add a machine is a dialog. Below 1200px the tiles pair up and the panel stacks.
 - **Discover** keeps the result list beside a 420px repository pane from 1200px: revision, license, access and where copies already are, the files, the destination and the Download key. Narrower windows open the pane as a sheet.
 - **Studio** keeps the project list, or one project's singers, shot list (a cue sheet with m:ss.s timecodes and shots picked for the run), keyframe contact sheet and previews, beside a 360px rail from 1100px: the run panel, the job with its log on `--hole`, and the machines the studio uses, each with its GPU load as the one figure and dense rows beneath. Step progress is a row of `StateMark`s. Phones stack the rail under the project and turn both tables into labelled rows.
+- **Voice** keeps the saved voices and scripts in a 280px column beside the open script. A script is one row per line: its words, its direction and its takes as rows beneath it, each with the browser's own audio player, the newest first. Word tags show only on the line being edited, and an error sits beside the control that raised it, never at the top of the page. Phones stack the column above the script.
+- **Usage** is the odometer. Today's tokens are the one hero figure, beside a panel with what the same tokens would cost on OpenRouter and the Spark pair's GPU energy. Below, the totals since the owner's start date sit beside a table of days, then a models table with each model's cloud price and the apps as rows. Prices and energy that are not known show a dash or a range, never an estimate passed off as a reading. Below 1000px of page width the panels stack.
 - **Developer** is the bench: a 352px instrument column (the rate figure and dial, the in-flight rows, the request log) sits beside the followed request, a panel that fills the height with the reply scrolling inside it, and the session's requests beneath as a collapsible strip. Below 900px of page width the pieces stack.
 
-Phones have no drawer: a 44px status strip, the view, and a five-tab capsule at the thumb. Both hide when the keyboard is up (`data-compact-viewport`) so the composer stays in the visible viewport. The phone query is one string everywhere, in CSS and in `hooks/use-mobile.ts`: `(max-width: 800px), (hover: none) and (pointer: coarse) and (max-height: 600px)`.
+Phones have no drawer: a 44px status strip, the view, and a five-tab capsule at the thumb. Voice shares the Create tab there: a two-button switch above the view moves between Images and video and Voice, so every tab keeps its 44px target. The strip and the capsule hide when the keyboard is up (`data-compact-viewport`) so the composer stays in the visible viewport. The phone query is one string everywhere, in CSS and in `hooks/use-mobile.ts`: `(max-width: 800px), (hover: none) and (pointer: coarse) and (max-height: 600px)`.
 
 Stylesheets are split per surface under `app/styles/`, imported in destination order by `app/globals.css`, with app rules in `@layer components`.
 

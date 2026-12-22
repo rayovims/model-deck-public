@@ -1,4 +1,4 @@
-"""NInfer's WSL process owner. Called only by the PC's llama-swap, which Ownlight's server drives.
+"""NInfer's WSL process owner. Called only by the PC's llama-swap, which Model Deck's server drives.
 
 Install beside deck_pc.py. ninfer-runtime.json there pins the built binary.
 cmdStop verifies the saved process identity before stopping its process group.
@@ -15,7 +15,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-STATE = Path.home() / 'ownlight' / 'ninfer-processes'
+STATE = Path.home() / ('ownlight' if ROOT.name == 'ownlight' else 'model-deck') / 'ninfer-processes'
 
 
 def process_start(pid):
@@ -62,7 +62,7 @@ def start(ident, port, encoded):
     path = Path(spec['path']).resolve(strict=True)
     if not path.name.endswith('.ninfer') or not re.fullmatch('[a-f0-9]{24}', path.parent.name):
         raise ValueError('NInfer must read a verified managed artifact.')
-    if not (path.parent / '.ownlight.json').is_file():
+    if not any((path.parent / marker).is_file() for marker in ('.model-deck.json', '.ownlight.json')):
         raise ValueError('The managed download is not verified.')
     opts = spec['settings']
     args = [str(binary), str(path), '--host', '127.0.0.1', '--port', str(port), '--model-id', ident,

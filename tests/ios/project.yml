@@ -1,6 +1,6 @@
-name: OwnlightSafariKeyboard
+name: Model DeckSafariKeyboard
 options:
-  bundleIdPrefix: dev.ownlight.diagnostic
+  bundleIdPrefix: dev.model-deck.diagnostic
   deploymentTarget:
     iOS: '16.4'
 settings:
@@ -16,7 +16,7 @@ targets:
     sources: [SafariKeyboardTests.swift]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.ownlight.diagnostic.SafariKeyboardTests
+        PRODUCT_BUNDLE_IDENTIFIER: dev.model-deck.diagnostic.SafariKeyboardTests
 schemes:
   SafariKeyboardTests:
     build:
@@ -28,4 +28,4 @@ schemes:
         - name: SafariKeyboardTests
           parallelizable: false
       environmentVariables:
-        OWNLIGHT_TEST_URL: 'http://localhost:4311/?view=chat'
+        MODEL_DECK_TEST_URL: 'http://localhost:4311/?view=chat'

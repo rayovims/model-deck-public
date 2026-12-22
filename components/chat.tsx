@@ -1146,15 +1146,17 @@ export function ChatPanel({
   // The guard that stores conversations and makes web calls runs on the head.
   const guardMachine = machineLabel('head', known);
   const drafted = !!prompt.trim() || images.length > 0;
-  const modelOptions = state.models.map((m) => ({
-    value: m.id,
-    label:
-      modelTitle(m, known) +
-      (m.capabilities?.vision ? ', reads images' : '') +
-      (m.capabilities?.tools ? ', uses web tools' : ''),
-    title: modelTitle(m, known),
-    group: modelMachine(m, known),
-  }));
+  const modelOptions = state.models
+    .filter((m) => !m.capabilities?.speech)
+    .map((m) => ({
+      value: m.id,
+      label:
+        modelTitle(m, known) +
+        (m.capabilities?.vision ? ', reads images' : '') +
+        (m.capabilities?.tools ? ', uses web tools' : ''),
+      title: modelTitle(m, known),
+      group: modelMachine(m, known),
+    }));
   const modelGroups = [...new Set(modelOptions.map((o) => o.group))];
   const liveNote = preparingImages
     ? 'Preparing images…'
@@ -1199,8 +1201,10 @@ export function ChatPanel({
               className={chatId === c.id ? 'selected' : undefined}
               aria-current={chatId === c.id || undefined}
               onClick={() => {
-                setChatId(c.id);
-                setPrompt('');
+                if (chatId !== c.id) {
+                  setChatId(c.id);
+                  setPrompt('');
+                }
                 setHistoryOpen(false);
               }}
               disabled={busy}

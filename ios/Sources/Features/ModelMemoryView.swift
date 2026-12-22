@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Mirrors the web client's unload chooser (ownlight/components/model-memory.tsx).
+/// Mirrors the web client's unload chooser (model-deck/components/model-memory.tsx).
 /// A load or a message that needs memory resident models hold comes back as a plan;
 /// the owner picks what may go and the same call is retried with that choice.
 @Observable @MainActor

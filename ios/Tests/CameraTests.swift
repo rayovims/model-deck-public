@@ -3,7 +3,7 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
-@testable import Ownlight
+@testable import ModelDeck
 
 final class CameraTests: XCTestCase {
     func testPermissionStatesDoNotOfferCameraWithoutHardwareOrAuthorization() {

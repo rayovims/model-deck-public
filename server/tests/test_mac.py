@@ -1,8 +1,11 @@
 import asyncio
 import base64
 import hashlib
+import http.server
 import json
+import socket
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -12,9 +15,9 @@ import support
 from support import s, MODEL, Conflict
 from test_pc import gguf_bytes
 import deck_mac
-from ownlight_server.capabilities import artifact_capabilities
-from ownlight_server.insights import runtime_metrics
-from ownlight_server.fleet import parse
+from model_deck_server.capabilities import artifact_capabilities
+from model_deck_server.insights import runtime_metrics
+from model_deck_server.fleet import parse
 
 MAC_SWAP = 'http://mac:9293'
 WORKER = 'owner@192.0.2.12'
@@ -47,6 +50,7 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         self.mac_models = []
         self.mac_running = []
         self.chat_hosts = []
+        self.mac_unloads = []
 
         def upstream(req):
             if req.url.path == '/v1/chat/completions':
@@ -58,6 +62,9 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
                 if not self.mac_online: raise httpx.ConnectError('The Mac is asleep.')
                 if req.url.path == '/v1/models': return httpx.Response(200, json={'data': self.mac_models})
                 if req.url.path == '/running': return httpx.Response(200, json={'running': self.mac_running})
+                if req.method == 'POST' and req.url.path.startswith('/api/models/unload/'):
+                    self.mac_unloads.append(req.url.path.rpartition('/')[2])
+                    return httpx.Response(200, text='OK')
             elif req.url.path == '/v1/models': return httpx.Response(200, json={'data': [{'id': MODEL, 'name': MODEL}]})
             elif req.url.path == '/running': return httpx.Response(200, json={'running': []})
             elif req.url.path == '/api/ps': return httpx.Response(200, json={'models': []})
@@ -115,10 +122,46 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(s, 'read_machine', AsyncMock(return_value={'online': True})):
             self.assertEqual((await s.status())['running'], [row['id']])
         self.mac_online = False
+        await support.read_fleet()  # The Mac's next background read finds it asleep.
         s.RT.catalog_at = 0
         self.assertEqual([m['id'] for m in await s.catalog()], [MODEL])
         self.assertEqual(await s.running(), [])
-        self.assertEqual(s.helper_argv('m3-ultra', 'telemetry')[-4:], ['owner@mac', '/Users/owner/mlx-env/bin/python3', 'ownlight/deck_mac.py', 'telemetry'])
+        self.assertEqual(s.helper_argv('m3-ultra', 'telemetry')[-4:], ['owner@mac', '/Users/owner/mlx-env/bin/python3', 'model-deck/deck_mac.py', 'telemetry'])
+
+    async def state_while(self, helper):
+        """deck.state() while the Mac's helper answers with helper and its llama-swap refuses connections."""
+        row = self.mac_profile()
+        self.mac_online = False
+        with patch.object(s, 'read_machine', AsyncMock(return_value=helper)), patch.object(self.deck, 'disk_state', AsyncMock(return_value=[])):
+            state = await self.deck.state()
+        return row, {m['id']: m for m in state['models']}, {m['id']: m for m in state['machines']}
+
+    async def test_a_mac_that_does_not_answer_still_lists_its_profiles_as_unavailable(self):
+        row, models, machines = await self.state_while({'online': False})
+        self.assertFalse(machines['m3-ultra']['online'])
+        mac = models[row['id']]
+        self.assertEqual((mac['machine'], mac['name'], mac['engine'], mac['managed'], mac['status'], mac['available']),
+                         ('m3-ultra', 'Qwen MLX', 'mlx', True, 'unloaded', False))
+        self.assertEqual(mac['unavailableReason'], 'Mac Studio M3 Ultra is not answering. Check that it is on and connected, or choose a model on another machine.')
+        self.assertTrue(models[MODEL]['available'])
+        with patch.dict(s.RT.power, {'m3-ultra': {'state': 'asleep', 'since': 0}}):
+            self.assertEqual(s.unavailable_reason('m3-ultra'), 'Mac Studio M3 Ultra is asleep. Wake it in Machines, or choose a model on another machine.')
+
+    async def test_an_awake_mac_whose_runtime_is_down_lists_its_profiles_as_unavailable(self):
+        row, models, machines = await self.state_while({'online': True})
+        self.assertEqual((machines['m3-ultra']['online'], machines['m3-ultra']['serving']), (True, False))
+        mac = models[row['id']]
+        self.assertEqual((mac['machine'], mac['status'], mac['available']), ('m3-ultra', 'unloaded', False))
+        self.assertEqual(mac['unavailableReason'], "Mac Studio M3 Ultra is on, but its model runtime is not answering, so its models can't load until it does.")
+
+    async def test_a_model_on_a_mac_that_does_not_answer_is_refused_with_the_mac_named(self):
+        row = self.mac_profile()
+        with patch.object(s, 'read_machine', AsyncMock(return_value={'online': False})):
+            await s.standalone_telemetry()
+        with self.assertRaisesRegex(Conflict, '^Mac Studio M3 Ultra is not answering'):
+            await s.require_model(row['id'])
+        with self.assertRaisesRegex(Conflict, 'not in the qualified live catalog'):
+            await s.require_model('deck-' + '0' * 16)
 
     async def test_mlx_profile_targets_the_mac_and_launches_mlx_vlm_there(self):
         self.mlx_artifact()
@@ -128,10 +171,10 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(row['vision'])
         self.assertEqual(row['toolParser'], 'qwen3_xml')
         entry = self.deck.config_entry(row)['models'][row['id']]
-        self.assertEqual(entry['cmd'], '/Users/owner/mlx-env/bin/python3 -m mlx_vlm.server --model /Users/owner/models/ownlight/' + ARTIFACT
+        self.assertEqual(entry['cmd'], '/Users/owner/mlx-env/bin/python3 -m mlx_vlm.server --model /Users/owner/models/model-deck/' + ARTIFACT
                          + ' --host 127.0.0.1 --port ${PORT} --max-num-seqs 4 --max-tokens 32768')
         self.assertEqual((entry['env'], entry['checkEndpoint'], entry['ttl']), (['HF_HUB_OFFLINE=1'], '/health', 0))
-        self.assertEqual(entry['useModelName'], '/Users/owner/models/ownlight/' + ARTIFACT)
+        self.assertEqual(entry['useModelName'], '/Users/owner/models/model-deck/' + ARTIFACT)
         smaller = self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'mlx', 'context': 8192, 'parallel': 2})
         self.assertIn('--max-num-seqs 2 --max-tokens 32768 --max-kv-size 8192', self.deck.config_entry(smaller)['models'][smaller['id']]['cmd'])
         self.assertEqual(self.deck.profiles()[row['id']]['machine'], 'm3-ultra') if self.deck.db.put('profiles', row['id'], row) is None else None
@@ -145,6 +188,41 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Conflict, 'Automatic settings are not available for MLX'):
             await self.deck.tune_profile({'artifactId': ARTIFACT})
 
+    async def test_native_mlx_uses_model_deck_context_parallelism_and_residency(self):
+        self.mlx_artifact()
+        row = self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'mlx', 'context': 32768, 'parallel': 3})
+        native = {'binary': '/opt/mlx-serve/v26.9.6/mlx-serve', 'mtp': True}
+        registry = parse({'machines': SPARKS + [{**MAC, 'mlxServe': native}], 'groups': PAIR}, '/home/owner')
+        with self.assertRaisesRegex(Conflict, 'Install mlx-serve'):
+            self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'mlx', 'context': 32768, 'mlxRuntime': 'mlx-serve'})
+        with patch.object(s, 'FLEET', registry):
+            legacy = row
+            row = self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'mlx', 'context': 32768, 'parallel': 3, 'mlxRuntime': 'mlx-serve'})
+            self.assertNotEqual(row['id'], legacy['id'])
+            self.assertIn('-m mlx_vlm.server', self.deck.config_entry(legacy)['models'][legacy['id']]['cmd'])
+            config = self.deck.config_entry(row)
+            entry = config['models'][row['id']]
+            self.assertEqual(entry['cmd'], native['binary'] + ' --model /Users/owner/models/model-deck/' + ARTIFACT
+                             + ' --serve --host 127.0.0.1 --port ${PORT} --ctx-size 32768 --max-concurrent 3'
+                             + ' --max-tokens 32768 --max-resident-models 1 --metrics --mtp')
+            self.assertEqual((entry['checkEndpoint'], entry['useModelName'], entry['ttl']), ('/health', 'mlx-serve', 0))
+            self.assertEqual(config['groups'][row['id']], {'swap': True, 'exclusive': False, 'members': [row['id']]})
+            registry.by_id[MAC['id']]['mlxServe']['mtp'] = False
+            self.assertTrue(self.deck.config_entry(row)['models'][row['id']]['cmd'].endswith('--no-mtp'))
+            self.deck.db.put('profiles', row['id'], row)
+            self.assertEqual(self.deck.reasoning_payload(row['id'], {'thinking': False}), {'enable_thinking': False})
+            edited = self.deck.profile_spec({'model': row['id'], 'context': 16384, 'parallel': 2})
+            self.assertEqual((edited['id'], edited['mlxRuntime']), (row['id'], 'mlx-serve'))
+            artifact = self.deck.db.get('artifacts', ARTIFACT)
+            artifact['files'].append({'name': 'ngram_table.bin', 'size': 100, 'sha256': 'e' * 64, 'oid': 'c' * 40})
+            self.deck.db.put('artifacts', ARTIFACT, artifact)
+            chosen = self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'mlx', 'context': 32768})
+            self.assertEqual(chosen['mlxRuntime'], 'mlx-serve')
+            with self.assertRaisesRegex(Conflict, 'needs mlx-serve'):
+                self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'mlx', 'context': 32768, 'mlxRuntime': 'mlx-vlm'})
+            with self.assertRaisesRegex(Conflict, 'Choose mlx-vlm or mlx-serve'):
+                self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'mlx', 'context': 32768, 'mlxRuntime': 'unknown'})
+
     async def test_gguf_profile_targets_the_mac_and_launches_llama_server_there(self):
         self.gguf_artifact()
         row = self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'llama.cpp', 'context': 262144, 'name': 'DeepSeek V4 Flash'})
@@ -153,7 +231,7 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         # Unlike the MLX profiles that predate the registry, a GGUF on the M3 Ultra carries its machine in its ID.
         self.assertEqual(row['id'], 'deck-' + hashlib.sha256((ARTIFACT + ':llama.cpp:262144:False:0.8:False:m3-ultra').encode()).hexdigest()[:16])
         entry = self.deck.config_entry(row)['models'][row['id']]
-        self.assertEqual(entry['cmd'], '/Users/owner/llama.cpp/llama-server -m /Users/owner/models/ownlight/' + ARTIFACT + '/' + SHARDS[0]
+        self.assertEqual(entry['cmd'], '/Users/owner/llama.cpp/llama-server -m /Users/owner/models/model-deck/' + ARTIFACT + '/' + SHARDS[0]
                          + ' --host 127.0.0.1 --port ${PORT} -c 262144 -np 4 --fit on --jinja --metrics -kvu'
                          + ' --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0')
         self.assertEqual((entry['ttl'], entry['name']), (0, 'DeepSeek V4 Flash · 262144 ctx'))
@@ -165,13 +243,13 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
                          {'chat_template_kwargs': {'reasoning_effort': 'max', 'enable_thinking': True}})
         self.assertEqual(self.deck.machine_state(WITH_MAC.by_id['m3-ultra'], {}, [])['engines'], ['mlx', 'llama.cpp'])
         self.gguf_artifact(destinations=('worker',))
-        with self.assertRaisesRegex(Conflict, 'to the head Spark or the M3 Ultra before creating a profile'):
+        with self.assertRaisesRegex(Conflict, 'to Spark 1 or the M3 Ultra before creating a profile'):
             self.deck.profile_spec({'artifactId': ARTIFACT, 'engine': 'llama.cpp', 'context': 4096})
 
     async def test_transfers_reach_the_mac_over_ssh_and_deletion_respects_each_machines_profiles(self):
         self.assertEqual(self.deck.transfer_command('m3-ultra', '--delete', ARTIFACT)[-7:],
-                         ['owner@mac', '/Users/owner/mlx-env/bin/python3', 'ownlight/deck_transfer.py', '--root', '/Users/owner/models/ownlight', '--delete', ARTIFACT])
-        self.assertEqual(self.deck.transfer_command('worker')[-3:], ['owner@192.0.2.12', 'python3', 'ownlight/deck_transfer.py'])
+                         ['owner@mac', '/Users/owner/mlx-env/bin/python3', 'model-deck/deck_transfer.py', '--root', '/Users/owner/models/model-deck', '--delete', ARTIFACT])
+        self.assertEqual(self.deck.transfer_command('worker')[-3:], ['owner@192.0.2.12', 'python3', 'model-deck/deck_transfer.py'])
         repo = {'repo': 'a/b', 'revision': 'c' * 40, 'options': [{'id': 'snapshot', 'label': 'x', 'format': 'mlx', 'size': 10, 'fileCount': 1, 'files': ['config.json']}],
                 'files': [{'name': 'config.json', 'size': 10, 'sha256': None, 'oid': 'd' * 40}]}
         disks = [{'id': 'head', 'name': 'DGX Spark 1', 'online': True, 'total': 10**12, 'free': 10**12, 'reserved': 0},
@@ -248,6 +326,53 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.chat_hosts, ['mac'])
         self.assertFalse(s.RT.requests)
 
+    async def test_a_runtime_found_stopped_twice_in_a_row_is_cleared_from_the_macs_llama_swap(self):
+        dead = self.mac_profile()['id']
+        readings = iter([{'online': True, 'stoppedRuntimes': [dead]}, {'online': True, 'stoppedRuntimes': []},
+                         {'online': True, 'stoppedRuntimes': [dead]}, {'online': True, 'stoppedRuntimes': [dead]},
+                         {'online': True, 'stoppedRuntimes': [dead]}])
+
+        async def probe():
+            with patch.object(s, 'read_machine', AsyncMock(side_effect=lambda argv: next(readings))):
+                s.RT.standalone.get('m3-ultra', {})['due'] = 0
+                await s.standalone_telemetry()
+                await asyncio.gather(*(e['task'] for e in s.RT.standalone.values() if e['task']))
+
+        await probe()
+        await probe()
+        await probe()
+        self.assertEqual(self.mac_unloads, [], 'one reading, or two apart, may be a runtime that was restarting')
+        await probe()
+        self.assertEqual(self.mac_unloads, [dead])
+        self.assertFalse(s.RT.requests)
+        self.assertTrue(s.RT.views['m3-ultra'].serving)
+
+    async def test_a_serving_mac_is_checked_with_nobody_watching(self):
+        self.mac_running = [{'model': self.mac_profile()['id'], 'state': 'ready'}]
+        with patch.object(s, 'read_machine', AsyncMock(return_value={'online': True})) as probe:
+            await self.deck.poll_runtime_metrics(counters=False)
+            await s.RT.standalone['m3-ultra']['task']
+            await self.deck.poll_runtime_metrics(counters=False)
+            probe.assert_awaited_once()
+
+    async def test_stopped_runtime_cleanup_avoids_busy_macs_and_rechecks_under_reservation(self):
+        machine = 'm3-ultra'
+        dead = self.mac_profile()['id']
+        value = {'online': True, 'stoppedRuntimes': [dead, 'deck-' + '1' * 16, '', None]}
+        async def recovered(argv):
+            self.assertTrue(any(v.get('deckControl') for v in s.lane_entries(machine).values()))
+            return {'online': True, 'stoppedRuntimes': ['deck-' + '1' * 16]}
+
+        with patch.object(s, 'read_machine', AsyncMock(side_effect=recovered)) as check:
+            s.RT.requests['busy'] = {'machine': machine}
+            await s.clear_stopped_runtimes(machine, value, value)
+            check.assert_not_awaited()
+            del s.RT.requests['busy']
+            await s.clear_stopped_runtimes(machine, value, value)
+            check.assert_awaited_once()
+        self.assertEqual(self.mac_unloads, [])
+        self.assertFalse(s.RT.requests)
+
     async def test_residency_reads_the_mac_memory_and_names_the_machine(self):
         row = self.mac_profile()
         with patch.object(self.deck, 'machine_helper', AsyncMock(return_value={'online': True, 'memoryTotalGiB': 256.0, 'memoryAvailableGiB': 230.5})) as helper:
@@ -276,15 +401,32 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(second['decodeTps'], 30.0, delta=1.0)
         self.assertEqual(runtime_metrics(row['id'], 'mlx', 'not json')['requestsProcessing'], 0)
 
+    async def test_native_mlx_metrics_count_live_decode_without_counting_cached_prefill(self):
+        text = ('vllm:prompt_tokens_total 9000\nmlx_serve:prefill_tokens_total 1000\n'
+                'vllm:generation_tokens_total 100\nmlx_serve:generation_tokens_live 130\n'
+                'vllm:num_requests_running 2\nvllm:num_requests_waiting 1\n')
+        with patch('model_deck_server.insights.time.time', return_value=10):
+            first = runtime_metrics('native-model', 'mlx', text)
+        self.assertEqual((first['promptTokensTotal'], first['predictedTokensTotal'], first['requestsProcessing'], first['requestsDeferred']),
+                         (1000.0, 130.0, 2, 1))
+        with patch('model_deck_server.insights.time.time', return_value=12):
+            second = runtime_metrics('native-model', 'mlx', text.replace('live 130', 'live 170'), first)
+        self.assertEqual((second['promptTps'], second['decodeTps']), (0.0, 20.0))
+        older = runtime_metrics('native-model', 'mlx', 'vllm:prompt_tokens_total 10\nvllm:generation_tokens_total 8\n')
+        self.assertEqual((older['promptTokensTotal'], older['predictedTokensTotal']), (10.0, 8.0))
+
     async def test_repository_snapshot_is_the_root_folder_and_marks_mlx(self):
         siblings = [{'rfilename': 'config.json', 'size': 10, 'blobId': 'c' * 40},
                     {'rfilename': 'model.safetensors', 'lfs': {'size': 50, 'sha256': 'e' * 64}, 'blobId': 'c' * 40},
+                    {'rfilename': 'ngram_table.bin', 'lfs': {'size': 30, 'sha256': 'f' * 64}, 'blobId': 'c' * 40},
+                    {'rfilename': 'optimizer.bin', 'lfs': {'size': 90, 'sha256': 'f' * 64}, 'blobId': 'c' * 40},
+                    {'rfilename': '6-bit/ngram_table.bin', 'lfs': {'size': 90, 'sha256': 'f' * 64}, 'blobId': 'c' * 40},
                     {'rfilename': '6-bit/config.json', 'size': 10, 'blobId': 'c' * 40},
                     {'rfilename': '6-bit/model.safetensors', 'lfs': {'size': 70, 'sha256': 'e' * 64}, 'blobId': 'c' * 40}]
         with patch.object(self.deck, 'hub_json', AsyncMock(return_value={'sha': 'b' * 40, 'tags': ['mlx', 'safetensors'], 'siblings': siblings})):
             repo = await self.deck.repository('orcarouter/Qwen-MLX')
-        self.assertEqual(repo['options'], [{'id': 'snapshot', 'label': 'MLX weights, tokenizer and configuration', 'format': 'mlx', 'size': 60, 'fileCount': 2,
-                                            'files': ['config.json', 'model.safetensors']}])
+        self.assertEqual(repo['options'], [{'id': 'snapshot', 'label': 'MLX weights, tokenizer and configuration', 'format': 'mlx', 'size': 90, 'fileCount': 3,
+                                            'files': ['config.json', 'model.safetensors', 'ngram_table.bin']}])
         self.assertEqual(repo['summary']['formats'], ['safetensors', 'mlx'])
 
 
@@ -405,6 +547,53 @@ class MacHelperTests(unittest.TestCase):
         with self.assertRaises(ValueError): deck_mac.write_profile('../escape', 'x')
         with self.assertRaises(ValueError): deck_mac.write_profile(ident, 5)
 
+    def test_stopped_runtimes_are_ready_rows_whose_loopback_port_refuses(self):
+        listening = socket.socket()
+        listening.bind(('127.0.0.1', 0))
+        listening.listen()
+        closed = socket.socket()
+        closed.bind(('127.0.0.1', 0))
+        closed_port = closed.getsockname()[1]
+        closed.close()
+        dead = 'deck-' + 'd' * 16
+        rows = [{'model': 'deck-' + 'a' * 16, 'state': 'ready', 'proxy': f'http://127.0.0.1:{listening.getsockname()[1]}'},
+                {'model': dead, 'state': 'ready', 'proxy': f'http://localhost:{closed_port}'},
+                {'model': 'deck-' + 'b' * 16, 'state': 'starting', 'proxy': f'http://127.0.0.1:{closed_port}'},
+                {'model': 'deck-' + 'c' * 16, 'state': 'ready', 'proxy': 'http://192.0.2.1:5800'},
+                {'model': 'deck-' + 'e' * 16, 'state': 'ready', 'proxy': 'http://localhost:invalid'},
+                {'model': '', 'state': 'ready', 'proxy': f'http://127.0.0.1:{closed_port}'}]
+
+        class Running(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({'running': rows}).encode()
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        swap = http.server.HTTPServer(('127.0.0.1', 0), Running)
+        thread = threading.Thread(target=swap.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(deck_mac, 'swap_port', return_value=swap.server_address[1]):
+                self.assertEqual(deck_mac.stopped_runtimes(), [dead])
+                rows[:] = rows[1:2]
+                original = socket.create_connection
+                def busy(address, *args, **kwargs):
+                    if address[0] == '127.0.0.1' and address[1] == closed_port: raise TimeoutError()
+                    return original(address, *args, **kwargs)
+                with patch.object(socket, 'create_connection', side_effect=busy):
+                    self.assertEqual(deck_mac.stopped_runtimes(), [], 'a busy IPv4 listener takes priority')
+            with patch.object(deck_mac, 'swap_port', return_value=closed_port):
+                self.assertEqual(deck_mac.stopped_runtimes(), [], 'a llama-swap that does not answer names nothing')
+        finally:
+            swap.shutdown()
+            swap.server_close()
+            listening.close()
+
     def test_metadata_returns_only_small_text_files_near_the_snapshot_root(self):
         folder = self.root / 'models' / ARTIFACT
         (folder / '6-bit' / 'deep').mkdir(parents=True)
@@ -422,7 +611,7 @@ class MacHelperTests(unittest.TestCase):
         for name in reversed(SHARDS):
             (folder / name).write_bytes(DEEPSEEK_HEADER if name == SHARDS[0] else b'\xff' * 128)
         (folder / 'mmproj-F16.gguf').write_bytes(b'\xff' * 128)
-        (folder / '.ownlight.json').write_text('{}')
+        (folder / '.model-deck.json').write_text('{}')
         files = deck_mac.metadata(ARTIFACT)
         self.assertEqual(sorted(files), [SHARDS[0], 'mmproj-F16.gguf'])
         self.assertEqual(files['mmproj-F16.gguf'], {'base64': ''})

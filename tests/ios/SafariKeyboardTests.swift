@@ -10,8 +10,8 @@ final class SafariKeyboardTests: XCTestCase {
         let originalOrientation = device.orientation
         defer { device.orientation = originalOrientation }
         device.orientation = .portrait
-        let value = ProcessInfo.processInfo.environment["OWNLIGHT_TEST_URL"] ?? "http://localhost:4311/?view=chat"
-        guard let url = URL(string: value) else { XCTFail("Invalid OWNLIGHT_TEST_URL"); return }
+        let value = ProcessInfo.processInfo.environment["MODEL_DECK_TEST_URL"] ?? "http://localhost:4311/?view=chat"
+        guard let url = URL(string: value) else { XCTFail("Invalid MODEL_DECK_TEST_URL"); return }
         safari.terminate()
         safari.open(url)
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15))
@@ -25,7 +25,7 @@ final class SafariKeyboardTests: XCTestCase {
         let focused = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         focused.name = "after-composer-tap"; focused.lifetime = .keepAlways; add(focused)
         XCTAssertTrue(appeared, "Software keyboard did not appear. This runner does not change Simulator keyboard settings.")
-        composer.typeText("Ownlight keyboard layout diagnostic")
+        composer.typeText("Model Deck keyboard layout diagnostic")
         XCTAssertTrue((composer.value as? String)?.contains("keyboard layout diagnostic") == true)
         try checkGeometry(safari, composer, keyboard, name: "portrait-keyboard")
         device.orientation = .landscapeLeft
@@ -49,6 +49,9 @@ final class SafariKeyboardTests: XCTestCase {
         safari.buttons["Close"].firstMatch.tap()
         safari.buttons["Developer"].firstMatch.tap()
         safari.buttons["Connect an app"].firstMatch.tap()
+        let openCodeTab = safari.descendants(matching: .any)["OpenCode"].firstMatch
+        XCTAssertTrue(openCodeTab.waitForExistence(timeout: 5))
+        openCodeTab.tap()
         let copy = safari.buttons["Copy OpenCode model"].firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         if !copy.isHittable { safari.swipeUp() }

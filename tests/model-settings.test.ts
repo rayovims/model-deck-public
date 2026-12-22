@@ -27,16 +27,16 @@ const model = {
 } as Model;
 void test('OpenCode exports actual LAN IDs and correct adapter wire options', () => {
   const config = openCodeConfig(
-    'http://192.0.2.10:9292/v1',
+    'http://192.168.1.124:9292/v1',
     model,
     'Bench Rig',
   );
-  assert.equal(config.provider['ownlight'].name, 'Bench Rig LAN');
-  assert.equal(config.model, 'ownlight/gpt-oss-120b');
+  assert.equal(config.provider['model-deck'].name, 'Bench Rig LAN');
+  assert.equal(config.model, 'model-deck/gpt-oss-120b');
   assert.equal(config.small_model, config.model);
-  const provider = config.provider['ownlight'];
+  const provider = config.provider['model-deck'];
   assert.deepEqual(provider.options, {
-    baseURL: 'http://192.0.2.10:9292/v1',
+    baseURL: 'http://192.168.1.124:9292/v1',
   });
   const profile = provider.models[model.id];
   assert.deepEqual(profile.limit, { context: 131072, output: 8192 });
@@ -85,9 +85,9 @@ void test('unknown models get no invented effort variants and small windows get 
     capabilities: undefined,
   };
   assert.equal(modelDefaults(unknown).max_tokens, 512);
-  const config = openCodeConfig('http://fixture/v1', unknown, 'Ownlight');
+  const config = openCodeConfig('http://fixture/v1', unknown, 'Model Deck');
   assert.equal(
-    config.provider['ownlight'].models[unknown.id].variants,
+    config.provider['model-deck'].models[unknown.id].variants,
     undefined,
   );
 });

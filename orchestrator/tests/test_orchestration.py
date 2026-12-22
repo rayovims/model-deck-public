@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from ownlight_orchestrator.store import Store
-from ownlight_orchestrator.workspace import TaskError, scoped_file, plan_steps, github_url, git, command
-from ownlight_orchestrator.service import Controller, create_app, listen_address
+from model_deck_orchestrator.store import Store
+from model_deck_orchestrator.workspace import TaskError, scoped_file, plan_steps, github_url, git, command
+from model_deck_orchestrator.service import Controller, create_app, listen_address
 
 
 class StoreTests(unittest.TestCase):
@@ -46,7 +46,7 @@ class StoreTests(unittest.TestCase):
 
     def test_root_that_would_break_the_docker_mount_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / 'ownlight,readonly=false'
+            root = Path(directory) / 'model-deck,readonly=false'
             with self.assertRaisesRegex(ValueError, 'Move the orchestrator directory'):
                 Controller(root, {'sandboxImage': 'test'}, 'secret')
             self.assertFalse(root.exists())
@@ -78,7 +78,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         self.controller = Controller(root, {'sandboxImage': 'test', 'guardUrl': 'http://127.0.0.1:9410', 'hermesPython': sys.executable, 'hermesSource': str(root)}, 'secret')
-        (root / '.ownlight-revision').write_text('fixture')
+        (root / '.model-deck-revision').write_text('fixture')
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(self.controller)), base_url='http://test', headers={'Authorization': 'Bearer secret'})
 
     async def asyncTearDown(self):
@@ -173,7 +173,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.controller.previews.servers)
 
     async def test_cleanup_without_docker_installed(self):
-        with patch('ownlight_orchestrator.workspace.clean_env', return_value={'PATH': self.temp.name}):
+        with patch('model_deck_orchestrator.workspace.clean_env', return_value={'PATH': self.temp.name}):
             await self.controller.sandbox.cleanup()
 
     async def run_coding_graph(self, failures=0, worker_failure=False, sequential=False, preview=False):

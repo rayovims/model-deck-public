@@ -84,7 +84,7 @@ conversations can run concurrently; host commands are serialized.
 Host commands check for server recovery before execution. This is an owner
 shell capability outside the server's admission, not a sandbox. All inference
 continues through the server. The agent is instructed to avoid service or model
-lifecycle changes; use Ownlight's fleet controls for those operations.
+lifecycle changes; use Model Deck's fleet controls for those operations.
 
 General conversations currently execute on the service's configured host.
 Remote command computers and automatic delegation from general chat to worker
@@ -123,7 +123,7 @@ whole application in one response. Exhausted continuations report a specific
 failure and retain workspace changes. A successful sibling's patch is integrated
 even when another worker fails; the task still remains blocked.
 
-For a requested static website, the coordinator calls `ownlight_preview` with its
+For a requested static website, the coordinator calls `model_deck_preview` with its
 asset directory and preferred port. After tests and review succeed, the
 controller snapshots committed web assets and serves them on its own loopback
 interface. It verifies HTTP 200 before completing the task. Occupied ports fall
@@ -158,7 +158,7 @@ accepted in repository URLs. Imports use committed source without submodules.
 Task records and activity are encrypted in a separate local SQLite store.
 Git worktrees, patches and isolated Hermes session files are owner-protected
 local files, not encrypted application records. Back up the complete
-orchestrator directory (`~/ownlight/` by default), including its encryption key,
+orchestrator directory (`~/model-deck/` by default), including its encryption key,
 to preserve recoverability.
 
 One coding task runs at a time, with up to four distinct workers inside it and
@@ -173,9 +173,9 @@ are not implemented.
 
 - `components/tasks.tsx`, `components/assistant-conversation.tsx` and
   `lib/task-types.ts`: owner task and conversation UI and contracts.
-- `orchestrator/ownlight_orchestrator`: independent service, encrypted store,
+- `orchestrator/model_deck_orchestrator`: independent service, encrypted store,
   workspaces, scheduler and the Hermes adapter.
-- `server/ownlight_server/orchestration.py`: the server's narrow
+- `server/model_deck_server/orchestration.py`: the server's narrow
   authenticated bridge to the service.
 - [Orchestrator setup](orchestrator/README.md): runtime pins and service setup.
 

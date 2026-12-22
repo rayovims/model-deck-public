@@ -1,36 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bridgePrefix, ownlightEnvironment } from '../lib/environment';
+import { modelDeckEnvironment } from '../lib/environment';
 
-void test('existing bindings keep owner authentication and the old server connection', () => {
-  const old = {
-    MODEL_DECK_OWNER_EMAIL: 'owner@example.com',
-    MODEL_DECK_BRIDGE_URL: 'https://fixture.invalid',
-    MODEL_DECK_BRIDGE_KEY: 'fixture-only',
-  };
-  const upgraded = ownlightEnvironment(old);
-  assert.equal(upgraded.OWNLIGHT_OWNER_EMAIL, old.MODEL_DECK_OWNER_EMAIL);
-  assert.equal(upgraded.OWNLIGHT_BRIDGE_KEY, old.MODEL_DECK_BRIDGE_KEY);
-  assert.equal(bridgePrefix(old), '/bridge/model-deck');
+void test('settings named OWNLIGHT_ still configure an upgraded deployment', () => {
+  const upgraded = modelDeckEnvironment({
+    OWNLIGHT_OWNER_EMAIL: 'owner@example.com',
+    OWNLIGHT_BRIDGE_KEY: 'fixture-only',
+  });
+  assert.equal(upgraded.MODEL_DECK_OWNER_EMAIL, 'owner@example.com');
+  assert.equal(upgraded.MODEL_DECK_BRIDGE_KEY, 'fixture-only');
 });
 
-void test('Ownlight values take precedence, including deliberate removal of a setting', () => {
+void test('MODEL_DECK_ settings win, including one deliberately left empty', () => {
   const values = {
-    MODEL_DECK_OWNER_EMAIL: 'old@example.com',
-    OWNLIGHT_OWNER_EMAIL: '',
-    OWNLIGHT_BRIDGE_URL: 'https://fixture.invalid',
+    OWNLIGHT_OWNER_EMAIL: 'old@example.com',
+    MODEL_DECK_OWNER_EMAIL: '',
   };
-  assert.equal(ownlightEnvironment(values).OWNLIGHT_OWNER_EMAIL, '');
-  assert.equal(bridgePrefix(values), '/bridge/ownlight');
-  assert.equal(
-    bridgePrefix({ ...values, OWNLIGHT_BRIDGE_PATH: '/bridge/model-deck' }),
-    '/bridge/model-deck',
-  );
-  assert.equal(
-    bridgePrefix({
-      ...values,
-      OWNLIGHT_BRIDGE_PATH: 'https://foreign.invalid',
-    }),
-    '/bridge/ownlight',
-  );
+  assert.equal(modelDeckEnvironment(values).MODEL_DECK_OWNER_EMAIL, '');
 });

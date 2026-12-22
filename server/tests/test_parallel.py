@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import test_deck as fixture
 from support import s, MODEL, SINGLE, Conflict, sse
-from ownlight_server.state import DeckStore, Trace
-from ownlight_server.insights import runtime_metrics
-from ownlight_server import tuning as deck_tuning
+from model_deck_server.state import DeckStore, Trace
+from model_deck_server.insights import runtime_metrics
+from model_deck_server import tuning as deck_tuning
 
 
 class Held(httpx.AsyncByteStream):
@@ -69,7 +69,7 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
         return (sum(1 for v in s.RT.requests.values() if not v.get('queued')), sum(1 for v in s.RT.requests.values() if v.get('queued')))
 
     async def test_ready_model_takes_every_personal_request_beyond_its_parallel_setting(self):
-        await s.RT.http.aclose(); s.RT.http = self.runtime([SINGLE], sse({'choices': [{'index': 0, 'delta': {'content': 'Hi'}}]}, {'choices': [], 'usage': {'prompt_tokens': 3, 'completion_tokens': 1}}, b'data: [DONE]\n\n'))
+        await s.RT.http.aclose(); s.RT.http = self.runtime([SINGLE], sse({'choices': [{'index': 0, 'delta': {'content': 'Hi'}, 'finish_reason': 'stop'}]}, {'choices': [], 'usage': {'prompt_tokens': 3, 'completion_tokens': 1}}, b'data: [DONE]\n\n'))
         profile = {'id': SINGLE, 'name': SINGLE, 'concurrency': 2, 'nodes': 1, 'memoryGiB': 4, 'context': 8192}
         with patch.object(s, 'require_model', AsyncMock(return_value=profile)):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:
@@ -113,12 +113,22 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
         row = self.deck.db.get('requests', cold_ident)
         self.assertEqual(row['status'], 'completed'); self.assertGreater(row['queuedMs'], 0)
 
+    async def test_a_lan_trace_records_when_the_gateway_received_the_request(self):
+        token = {'choices': [{'index': 0, 'delta': {'content': 'Hi'}}]}
+        await s.RT.http.aclose(); s.RT.http = self.runtime([SINGLE], sse(token, b'data: [DONE]\n\n')); self.gate.set()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:
+            sent = time.time()
+            reply = await lan.post('/v1/chat/completions', json={'model': SINGLE, 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]})
+            self.assertEqual(reply.status_code, 200)
+        row = self.deck.db.all('requests')[0]
+        self.assertLessEqual(sent, row['receivedAt']); self.assertLessEqual(row['receivedAt'], row['startedAt'])
+
     async def test_lan_stream_gets_live_fields_and_keeps_its_wire_format(self):
         role = {'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': None}, 'finish_reason': None}]}
         progress = [{**role, 'prompt_progress': {'total': 10, 'processed': 2, 'cache': 0, 'time_ms': 20}},
                     {'choices': [], 'prompt_progress': {'total': 10, 'processed': 5, 'cache': 0, 'time_ms': 50}},
                     {**role, 'prompt_progress': {'total': 10, 'processed': 10, 'cache': 0, 'time_ms': 100}}]
-        token = {'choices': [{'index': 0, 'delta': {'content': 'Hi'}}], 'timings': {'prompt_n': 10, 'cache_n': 0, 'predicted_n': 1, 'predicted_per_second': 40.0, 'prompt_per_second': 200.0}}
+        token = {'choices': [{'index': 0, 'delta': {'content': 'Hi'}}], 'timings': {'prompt_n': 10, 'cache_n': 0, 'predicted_n': 11, 'predicted_ms': 250.0, 'predicted_per_second': 44.0, 'prompt_per_second': 200.0}}
         usage = {'choices': [], 'usage': {'prompt_tokens': 10, 'completion_tokens': 1}}
         await s.RT.http.aclose(); s.RT.http = self.runtime([SINGLE, MODEL], sse(*progress, role, token, usage, b'data: [DONE]\n\n')); self.gate.set()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:
@@ -129,6 +139,7 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reply.text.count('"role":"assistant"'), 1); self.assertEqual(reply.text.count('data: '), 4)
             self.assertTrue(self.payloads[-1]['return_progress']); self.assertTrue(self.payloads[-1]['timings_per_token'])
             row = self.deck.db.all('requests')[0]
+            self.assertEqual((reply.headers['x-model-deck-request'], reply.headers['x-ownlight-request']), (row['id'], row['id']))
             self.assertEqual(row['promptProgress']['processed'], 10); self.assertEqual(row['completionTokens'], 1)
             self.assertEqual(row['decodeTps'], 40.0); self.assertFalse(row['decodeTpsEstimated']); self.assertEqual(row['contextUsed'], 11); self.assertEqual(row['contextTotal'], s.PROFILES[SINGLE]['context'])
             # A client that asks for progress itself keeps every event.
@@ -139,6 +150,50 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.payloads[-1]['stream_options'], {'include_usage': True, 'continuous_usage_stats': True}); self.assertIn('prompt_progress', reply.text)
             reply = await lan.post('/v1/chat/completions', json={'model': SINGLE, 'stream': False, 'messages': [{'role': 'user', 'content': 'hi'}]})
             self.assertNotIn('return_progress', self.payloads[-1])
+
+    async def test_agent_streams_keep_each_real_cursor_and_final_engine_timings(self):
+        # A custom runtime uses vLLM's launch profile, with its own wire.
+        def part(n):
+            return {'choices': [{'delta': {'role': 'assistant', 'content': None}}],
+                    'prompt_progress': {'total': 4096, 'processed': n, 'cache': 1024, 'time_ms': n // 2}}
+        timings = dict(prompt_n=3072, cache_n=1024, prompt_ms=750., predicted_n=12, predicted_ms=110.)
+        reply = {'choices': [{'index': 0, 'delta': {'content': 'Hi'}, 'finish_reason': 'stop'}],
+                 'timings': {**timings, 'extra': 'private'}}
+        usage = {'choices': [], 'usage': {'prompt_tokens': 4096, 'completion_tokens': 12,
+                                         'prompt_tokens_details': {'cached_tokens': 1024}}}
+        await s.RT.http.aclose()
+        s.RT.http = self.runtime([MODEL], sse(part(1024), part(2560), part(2048), part(2560),
+                                             part(4096), reply, usage, b'data: [DONE]\n\n'))
+        self.gate.set()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:
+            with patch.object(s, 'STREAM_PROGRESS_MODELS', {MODEL}):
+                for path, kind in [('messages', 'ping'), ('responses', 'response.in_progress')]:
+                    body = dict(model=MODEL, stream=True)
+                    if path == 'messages':
+                        body.update(max_tokens=128, messages=[{'role': 'user', 'content': 'hi'}])
+                    else:
+                        body.update(input=[{'type': 'message', 'role': 'user',
+                                            'content': [{'type': 'input_text', 'text': 'hi'}]}])
+                    result = await lan.post('/v1/' + path, json=body)
+                    self.assertEqual(result.status_code, 200, result.text)
+                    upstream = self.payloads[-1]
+                    self.assertTrue(upstream['return_progress'])
+                    self.assertTrue(upstream['stream_options']['include_usage'])
+                    self.assertNotIn('timings_per_token', upstream)
+                    self.assertNotIn('continuous_usage_stats', upstream['stream_options'])
+                    events = [json.loads(line[5:]) for line in result.text.splitlines() if line.startswith('data:')]
+                    cursors = [e for e in events if 'prompt_progress' in e]
+                    self.assertEqual([e['type'] for e in cursors], [kind]*3)
+                    self.assertEqual([e['prompt_progress']['processed'] for e in cursors], [1024, 2560, 4096])
+                    self.assertTrue(all(e['prompt_progress']['cache'] == 1024 for e in cursors))
+                    self.assertNotIn('private', result.text)
+                    final = events[-2] if path == 'messages' else events[-1]['response']
+                    self.assertEqual(final['timings'], timings)
+                    if path == 'responses':
+                        self.assertEqual(events[-1]['timings'], timings)
+                    self.assertEqual(final['usage']['output_tokens'], 12)
+                    self.assertNotIn('prompt_progress', final)
+                self.assertFalse(self.deck.live_fields(MODEL, {'stream': False})[1])
 
     async def test_profiles_carry_parallel_requests_into_launch_flags(self):
         source, _ = self.source_fixture()
@@ -296,10 +351,11 @@ class LiveTraceTests(unittest.TestCase):
     def test_chunk_estimate_is_labelled_until_a_token_count_arrives(self):
         trace = Trace(self.db, 'b' * 24, 'small', 'personal', seal=s.seal)
         trace.begin('/v1/chat/completions', {'stream': True}, 'vllm')
-        trace.event({'choices': [{'index': 0, 'delta': {'content': 'a'}}]}); time.sleep(.01)
-        trace.event({'choices': [{'index': 0, 'delta': {'content': 'b'}}]})
+        trace.event({'choices': [{'index': 0, 'delta': {'content': 'a'}}]}); time.sleep(.13)
+        trace.event({'choices': [{'index': 0, 'delta': {'content': 'b'}}]}); time.sleep(.13)
+        trace.event({'choices': [{'index': 0, 'delta': {'content': 'c'}}]})
         self.assertTrue(trace.data['decodeTpsEstimated']); self.assertGreater(trace.data['decodeTps'], 0)
-        trace.event({'choices': [{'index': 0, 'delta': {'content': 'c'}}], 'usage': {'prompt_tokens': 7, 'completion_tokens': 3}})
+        trace.event({'choices': [], 'usage': {'prompt_tokens': 7, 'completion_tokens': 3}})
         self.assertFalse(trace.data['decodeTpsEstimated']); self.assertEqual(trace.data['contextUsed'], 10)
 
     def test_runtime_metrics_shape_llama_and_vllm_counters(self):
@@ -311,23 +367,17 @@ class LiveTraceTests(unittest.TestCase):
         second = runtime_metrics('v', 'vllm', 'vllm:num_requests_running 1\nvllm:prompt_tokens_total 300\nvllm:generation_tokens_total 130\n', first)
         self.assertAlmostEqual(second['decodeTps'], 40, delta=1); self.assertAlmostEqual(second['promptTps'], 100, delta=2)
 
-
-class RequestFeedTests(unittest.IsolatedAsyncioTestCase):
-    asyncSetUp = fixture.DeckGuardTests.asyncSetUp
-    asyncTearDown = fixture.DeckGuardTests.asyncTearDown
-    source_fixture = fixture.DeckGuardTests.source_fixture
-
     async def test_request_feed_returns_only_rows_written_after_since(self):
         first = Trace(self.deck.db, 'a' * 24, 'small', 'personal', seal=s.seal); first.finish('completed')
-        page = (await self.client.get('/bridge/ownlight/requests')).json()
+        page = (await self.client.get('/bridge/model-deck/requests')).json()
         self.assertEqual([r['id'] for r in page['requests']], ['a' * 24]); self.assertGreater(page['serverTime'], 0)
         second = Trace(self.deck.db, 'b' * 24, 'small', 'personal', seal=s.seal); second.finish('completed')
-        page = (await self.client.get('/bridge/ownlight/requests', params={'since': page['serverTime']})).json()
+        page = (await self.client.get('/bridge/model-deck/requests', params={'since': page['serverTime']})).json()
         self.assertEqual([r['id'] for r in page['requests']], ['b' * 24])
-        self.assertEqual((await self.client.get('/bridge/ownlight/requests', params={'since': 'x'})).status_code, 409)
+        self.assertEqual((await self.client.get('/bridge/model-deck/requests', params={'since': 'x'})).status_code, 409)
 
     async def test_renamed_and_legacy_bridges_share_the_owner_boundary(self):
-        for prefix in ('/bridge/ownlight', '/bridge/model-deck'):
+        for prefix in ('/bridge/model-deck', '/bridge/ownlight'):
             self.assertEqual((await self.client.get(prefix + '/state')).status_code, 200)
             self.assertEqual((await self.client.get(prefix + '/state', headers={'authorization': ''})).status_code, 401)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:

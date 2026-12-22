@@ -8,9 +8,9 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: 'cover',
   interactiveWidget: 'resizes-content',
-  themeColor: '#0A0A0A',
+  themeColor: '#0E1114',
 };
-// OWNLIGHT_NAME is a runtime setting, so every page renders on request.
+// MODEL_DECK_NAME is a runtime setting, so every page renders on request.
 export const dynamic = 'force-dynamic';
 export function generateMetadata(): Metadata {
   return {
@@ -21,10 +21,10 @@ export function generateMetadata(): Metadata {
     applicationName: appName(),
     icons: {
       icon: [
-        { url: '/favicon.svg?v=ownlight', type: 'image/svg+xml' },
-        { url: '/favicon.ico?v=ownlight', sizes: '16x16 32x32 48x48' },
+        { url: '/favicon.svg?v=model-deck', type: 'image/svg+xml' },
+        { url: '/favicon.ico?v=model-deck', sizes: '16x16 32x32 48x48' },
       ],
-      apple: [{ url: '/apple-touch-icon.png?v=ownlight', sizes: '180x180' }],
+      apple: [{ url: '/apple-touch-icon.png?v=model-deck', sizes: '180x180' }],
     },
   };
 }

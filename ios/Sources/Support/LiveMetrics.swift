@@ -1,6 +1,6 @@
 import Foundation
 
-/// Mirrors the web client's Developer readings (ownlight/lib/live-metrics.ts) so
+/// Mirrors the web client's Developer readings (model-deck/lib/live-metrics.ts) so
 /// both clients derive the same rate, context use and request log from the same traces.
 enum LiveMetrics {
     static func sourceLabel(_ source: String) -> String { DeckFormat.source(source) }

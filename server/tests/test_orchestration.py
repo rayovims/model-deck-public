@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import httpx
 import support
-from ownlight_server.orchestration import permitted, route
+from model_deck_server.orchestration import permitted, route
 
 
 class OrchestrationTests(unittest.IsolatedAsyncioTestCase):

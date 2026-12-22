@@ -1,6 +1,6 @@
 import XCTest
 import UIKit
-@testable import Ownlight
+@testable import ModelDeck
 
 final class CoreTests: XCTestCase {
     func testJSONValuePreservesTypesAndUnicode() throws {
@@ -125,15 +125,15 @@ final class CoreTests: XCTestCase {
     }
 
     func testConnectionRejectsCredentialAndOriginConfusion() throws {
-        let example = "https://deck.example.com/bridge/ownlight"
+        let example = "https://deck.example.com/bridge/model-deck"
         XCTAssertEqual(try DeckAPI.validatedBaseURL(example), URL(string: example))
-        XCTAssertNoThrow(try DeckAPI.validatedBaseURL("https://deck.example:8443/bridge/ownlight/"))
-        for bad in ["", "http://deck.example/bridge/ownlight", "https://owner:secret@deck.example/bridge/ownlight",
-                    "https://owner@deck.example/bridge/ownlight", "https://deck.example/bridge/ownlight?token=secret",
-                    "https://deck.example/bridge/ownlight#token", "https://deck.example/bridge/../admin",
+        XCTAssertNoThrow(try DeckAPI.validatedBaseURL("https://deck.example:8443/bridge/model-deck/"))
+        for bad in ["", "http://deck.example/bridge/model-deck", "https://owner:secret@deck.example/bridge/model-deck",
+                    "https://owner@deck.example/bridge/model-deck", "https://deck.example/bridge/model-deck?token=secret",
+                    "https://deck.example/bridge/model-deck#token", "https://deck.example/bridge/../admin",
                     "https://deck.example/bridge/%2e%2e/admin", "https://deck.example/bridge%2fadmin",
-                    "https://deck.example//bridge/ownlight", "https://deck.example:0/bridge/ownlight",
-                    " https://deck.example/bridge/ownlight", "https://deck.example/bridge/ownlight\n"] {
+                    "https://deck.example//bridge/model-deck", "https://deck.example:0/bridge/model-deck",
+                    " https://deck.example/bridge/model-deck", "https://deck.example/bridge/model-deck\n"] {
             XCTAssertThrowsError(try DeckAPI.validatedBaseURL(bad), "Accepted invalid address")
         }
         for bad in ["", "Bearer fixture-key", "fixture\nkey", "fixture\r\nAuthorization: bad", " fixture", "fixture key", "🔑", String(repeating: "a", count: 4097)] {
@@ -149,7 +149,7 @@ final class CoreTests: XCTestCase {
         XCTAssertNoThrow(try DeckAPI.validatePath("chats/dddd00000000000000000011", method: "DELETE"))
         XCTAssertNoThrow(try DeckAPI.validatePath("artifacts/dddd00000000000000000002", method: "DELETE"))
         for path in ["/state", "//foreign.example/state", "https://foreign.example/state", "../state", "models/../state", "models/%2e%2e/state", "models%2fload", "state?key=fixture", "state#fragment", "state\r\nX-Key: fixture", "hub/search?q=one&q=two", "hub/search?token=fixture", "hub/search?q=%0D%0A", "hub/repository?repo=demo&redirect=foreign", "bridge/status", "settings/credentials", "chats/../../admin"] {
-            XCTAssertThrowsError(try DeckAPI.validatePath(path, method: "GET"), "Accepted a path outside the Ownlight contract")
+            XCTAssertThrowsError(try DeckAPI.validatePath(path, method: "GET"), "Accepted a path outside the Model Deck contract")
         }
         XCTAssertThrowsError(try DeckAPI.validatePath("models/load", method: "GET"))
         XCTAssertThrowsError(try DeckAPI.validatePath("state", method: "PATCH"))
@@ -174,7 +174,7 @@ final class CoreTests: XCTestCase {
         let result: ChatsResponse = try await api.request("chats")
         XCTAssertTrue(result.chats.isEmpty)
         let request = try XCTUnwrap(capture.requests.first)
-        XCTAssertEqual(request.url?.absoluteString, "https://fixture.example/bridge/ownlight/chats")
+        XCTAssertEqual(request.url?.absoluteString, "https://fixture.example/bridge/model-deck/chats")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer unit-test-fixture-key-never-live")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store, no-cache")
         XCTAssertFalse(request.httpShouldHandleCookies)
@@ -227,7 +227,7 @@ final class CoreTests: XCTestCase {
     func testRedirectDelegateRejectsBothForeignAndSameOriginDestinations() throws {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
-        let origin = URL(string: "https://fixture.example/bridge/ownlight/state")!
+        let origin = URL(string: "https://fixture.example/bridge/model-deck/state")!
         let task = session.dataTask(with: origin)
         let blocker = DeckRedirectBlocker()
         for destination in ["https://foreign.example/stolen", "https://fixture.example/admin"] {
@@ -551,9 +551,9 @@ final class CoreTests: XCTestCase {
             defaults: GenerationSettings(temperature: 0.3, max_tokens: 8192, top_p: 0.9, seed: 7, reasoning_effort: "high"),
             capabilities: ModelCapabilities(effortLevels: ["low", "medium", "high"], contextEditable: true, contextMax: 131_072))
         let config = try XCTUnwrap(OpenCodeConfig.configuration(baseURL: "http://192.0.2.10:9292/v1", model: model).object)
-        XCTAssertEqual(config["model"], .string("ownlight/gpt-oss-120b"))
+        XCTAssertEqual(config["model"], .string("model-deck/gpt-oss-120b"))
         XCTAssertEqual(config["small_model"], config["model"])
-        let provider = try XCTUnwrap(config["provider"]?.object?["ownlight"]?.object)
+        let provider = try XCTUnwrap(config["provider"]?.object?["model-deck"]?.object)
         XCTAssertEqual(provider["name"], .string("\(Brand.name) LAN"))
         XCTAssertEqual(provider["options"], .object(["baseURL": "http://192.0.2.10:9292/v1"]))
         let profile = try XCTUnwrap(provider["models"]?.object?[model.id]?.object)
@@ -583,7 +583,60 @@ final class CoreTests: XCTestCase {
         model.capabilities = nil
         XCTAssertEqual(OpenCodeConfig.defaults(for: model).max_tokens, 512)
         let unknown = try XCTUnwrap(OpenCodeConfig.configuration(baseURL: "http://fixture/v1", model: model).object)
-        XCTAssertNil(unknown["provider"]?.object?["ownlight"]?.object?["models"]?.object?[model.id]?.object?["variants"])
+        XCTAssertNil(unknown["provider"]?.object?["model-deck"]?.object?["models"]?.object?[model.id]?.object?["variants"])
+    }
+
+    func testLaunchCommandInstallsTheCLIFromTheGatewayAndRunsEachApp() {
+        XCTAssertEqual(LaunchCommand.origin(apiBase: "http://192.0.2.10:9292/v1"), "http://192.0.2.10:9292")
+        XCTAssertEqual(LaunchCommand.origin(apiBase: "http://192.0.2.10:9292"), "http://192.0.2.10:9292")
+        XCTAssertEqual(LaunchCommand.origin(apiBase: "http://192.0.2.10:9292/v1/models"), "http://192.0.2.10:9292/v1/models",
+                       "Only a trailing /v1 is the API path")
+        XCTAssertNil(LaunchCommand.origin(apiBase: ""), "No API base leaves nothing to copy")
+
+        XCTAssertEqual(LaunchCommand.App.allCases.map(\.label), ["ChatGPT app", "Claude Code", "Codex CLI", "OpenCode"])
+        let install = "curl -fsS --create-dirs -o ~/.local/bin/model-deck http://192.0.2.10:9292/model-deck/cli && chmod +x ~/.local/bin/model-deck && "
+        for (app, name) in [(LaunchCommand.App.chatgpt, "chatgpt"), (.claude, "claude"), (.codex, "codex"), (.opencode, "opencode")] {
+            XCTAssertEqual(LaunchCommand.command(origin: "http://192.0.2.10:9292", app: app, modelID: "glm-5.3-flash_mia.tp2", system: .unix),
+                           install + "~/.local/bin/model-deck launch \(name) --model glm-5.3-flash_mia.tp2")
+            XCTAssertEqual(LaunchCommand.launch(app: app, modelID: "qwen3.8-27b-nvfp4", system: .unix), "model-deck launch \(name) --model qwen3.8-27b-nvfp4")
+        }
+
+        XCTAssertEqual(LaunchCommand.launch(app: .claude, modelID: "org/model:latest", system: .unix), "model-deck launch claude --model 'org/model:latest'")
+        XCTAssertEqual(LaunchCommand.launch(app: .codex, modelID: "it's $HOME", system: .unix), #"model-deck launch codex --model 'it'\''s $HOME'"#)
+        XCTAssertEqual(LaunchCommand.launch(app: .opencode, modelID: "", system: .unix), "model-deck launch opencode --model ''")
+        XCTAssertEqual(LaunchCommand.launch(app: .claude, modelID: "qwen-é", system: .unix), "model-deck launch claude --model 'qwen-é'",
+                       "Letters outside ASCII are quoted too")
+    }
+
+    func testWindowsLaunchCommandDownloadsTheCLIInPowerShellAndRunsItWithPython() {
+        XCTAssertEqual(LaunchCommand.System.allCases.map(\.label), ["Mac or Linux", "Windows"])
+        let install = #"New-Item -ItemType Directory -Force $HOME\.model-deck | Out-Null; Invoke-WebRequest -UseBasicParsing http://192.0.2.10:9292/model-deck/cli -OutFile $HOME\.model-deck\model-deck.py; "#
+        for (app, name) in [(LaunchCommand.App.claude, "claude"), (.codex, "codex"), (.opencode, "opencode")] {
+            XCTAssertEqual(LaunchCommand.command(origin: "http://192.0.2.10:9292", app: app, modelID: "glm-5.3-flash_mia.tp2", system: .windows),
+                           install + #"python $HOME\.model-deck\model-deck.py launch \#(name) --model glm-5.3-flash_mia.tp2"#)
+            XCTAssertEqual(LaunchCommand.launch(app: app, modelID: "qwen3.8-27b-nvfp4", system: .windows),
+                           #"python $HOME\.model-deck\model-deck.py launch \#(name) --model qwen3.8-27b-nvfp4"#,
+                           "The rerun line is the command's own last step")
+        }
+
+        XCTAssertNil(LaunchCommand.command(origin: "http://192.0.2.10:9292", app: .chatgpt, modelID: "qwen3.8-27b-nvfp4", system: .windows),
+                     "The ChatGPT app setup needs a Mac, so Windows has no command for it")
+        XCTAssertFalse(LaunchCommand.App.chatgpt.canLaunch(from: .windows))
+        XCTAssertTrue(LaunchCommand.App.chatgpt.canLaunch(from: .unix))
+        XCTAssertTrue(LaunchCommand.App.allCases.filter { $0 != .chatgpt }.allSatisfy { $0.canLaunch(from: .windows) })
+
+        XCTAssertEqual(LaunchCommand.launch(app: .claude, modelID: "org/model:latest", system: .windows),
+                       #"python $HOME\.model-deck\model-deck.py launch claude --model 'org/model:latest'"#)
+        XCTAssertEqual(LaunchCommand.command(origin: "http://192.0.2.10:9292", app: .codex, modelID: "it's $HOME", system: .windows),
+                       install + #"python $HOME\.model-deck\model-deck.py launch codex --model 'it''s $HOME'"#,
+                       "PowerShell doubles a single quote inside single quotes, which also keep $HOME literal")
+        XCTAssertEqual(LaunchCommand.launch(app: .opencode, modelID: "a''b", system: .windows),
+                       #"python $HOME\.model-deck\model-deck.py launch opencode --model 'a''''b'"#)
+        XCTAssertEqual(LaunchCommand.launch(app: .opencode, modelID: "", system: .windows),
+                       #"python $HOME\.model-deck\model-deck.py launch opencode --model ''"#)
+        XCTAssertEqual(LaunchCommand.launch(app: .claude, modelID: "qwen-é", system: .windows),
+                       #"python $HOME\.model-deck\model-deck.py launch claude --model 'qwen-é'"#,
+                       "Letters outside ASCII are quoted too")
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ string: String) throws -> T { try JSONDecoder().decode(type, from: Data(string.utf8)) }
@@ -624,7 +677,7 @@ final class CoreTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]
         let session = URLSession(configuration: configuration)
-        let api = DeckAPI(baseURL: URL(string: "https://fixture.example/bridge/ownlight")!, token: token, session: session)
+        let api = DeckAPI(baseURL: URL(string: "https://fixture.example/bridge/model-deck")!, token: token, session: session)
         session.invalidateAndCancel()
         return api
     }

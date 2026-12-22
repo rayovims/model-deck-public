@@ -1,8 +1,9 @@
-"""Ownlight's bounded Hugging Face transfer worker (stdlib; also runs over SSH).
+"""Model Deck's bounded Hugging Face transfer worker (stdlib; also runs over SSH).
 
 stdin: one immutable job spec, then pause/resume/cancel JSON lines.
 stdout: progress JSON lines only. EOF cancels; no orphan download after disconnect.
 """
+import errno
 import hashlib
 import argparse
 import json
@@ -23,6 +24,10 @@ REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0
 IDENT = re.compile(r"^[a-f0-9]{24}$")
 RESERVE = 8 * 1024**3
 CHUNK = 1024 * 1024
+
+
+class DiskFull(ValueError):
+    """The disk holding the models has no room for the download and its reserve."""
 
 
 class Cancelled(Exception):
@@ -123,8 +128,8 @@ def validate_spec(spec):
     seen = set()
     for item in files:
         name = safe_name(item.get("name"))
-        if name == ".ownlight.json":
-            raise ValueError("This filename is reserved for Ownlight.")
+        if name in (".model-deck.json", ".ownlight.json"):
+            raise ValueError("This filename is reserved for Model Deck.")
         if name in seen:
             raise ValueError("Duplicate filename.")
         seen.add(name)
@@ -172,7 +177,7 @@ def transfer(spec, root, control, report=emit, opener=None):
             offset = 0
         remaining = sum(max(0, f["size"] - min(f["size"], inside(stage, f["name"]).stat().st_size if inside(stage, f["name"]).exists() else 0)) for f in files)
         if shutil.disk_usage(root).free < remaining + RESERVE:
-            raise ValueError("Not enough free disk space. Keep at least 8 GiB free.")
+            raise DiskFull("Not enough free disk space. Keep at least 8 GiB free.")
         if offset < item["size"]:
             url = "https://huggingface.co/" + spec["repo"] + "/resolve/" + spec["revision"] + "/" + urllib.parse.quote(item["name"], safe="/") + "?download=true"
             for attempt in range(4):
@@ -180,7 +185,7 @@ def transfer(spec, root, control, report=emit, opener=None):
                 offset = path.stat().st_size if path.exists() else 0
                 if offset == item["size"]:
                     break
-                headers = {"User-Agent": "Ownlight/1.0", "Accept-Encoding": "identity"}
+                headers = {"User-Agent": "ModelDeck/1.0", "Accept-Encoding": "identity"}
                 if offset:
                     headers["Range"] = f"bytes={offset}-"
                 if spec.get("token"):
@@ -208,7 +213,7 @@ def transfer(spec, root, control, report=emit, opener=None):
                                 if offset + len(block) > item["size"]:
                                     raise ValueError("The download exceeded its declared size.")
                                 if shutil.disk_usage(root).free < len(block) + RESERVE:
-                                    raise ValueError("Download paused to protect free disk space.")
+                                    raise DiskFull("Download paused to protect free disk space.")
                                 out.write(block)
                                 offset += len(block)
                                 received += len(block)
@@ -221,7 +226,9 @@ def transfer(spec, root, control, report=emit, opener=None):
                     if offset != item["size"]:
                         raise OSError("Incomplete download.")
                     break
-                except (urllib.error.URLError, TimeoutError, OSError):
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    if exc.errno == errno.ENOSPC:
+                        raise DiskFull("The disk ran out of space.") from None
                     if attempt == 3:
                         raise ValueError("Download interrupted. Resume to retry the remaining bytes.")
                     for _ in range(10 * (attempt + 1)):
@@ -236,7 +243,7 @@ def transfer(spec, root, control, report=emit, opener=None):
         completed += item["size"]
     control.check()
     metadata = {k: spec[k] for k in ("id", "repo", "revision", "files")}
-    inside(stage, ".ownlight.json").write_text(json.dumps(metadata))
+    inside(stage, ".model-deck.json").write_text(json.dumps(metadata))
     control.check()
     os.replace(stage, final)
     report(status="completed", bytes=total, total=total, file="")
@@ -245,7 +252,7 @@ def transfer(spec, root, control, report=emit, opener=None):
 def main():
     try:
         parser = argparse.ArgumentParser()
-        parser.add_argument("--root", default=str(Path.home() / "models" / "ownlight"))
+        parser.add_argument("--root", default=str(Path.home() / "models" / ("ownlight" if Path(__file__).resolve().parent.name == "ownlight" else "model-deck")))
         parser.add_argument("--delete")
         args = parser.parse_args()
         if args.delete:
@@ -266,6 +273,9 @@ def main():
         transfer(spec, Path(args.root), control)
     except Cancelled:
         emit(status="paused", error="Download paused. Verified partial files are kept for resuming.")
+    except DiskFull as exc:
+        emit(status="failed", reason="disk_full", free=shutil.disk_usage(Path(args.root).expanduser()).free, error=str(exc))
+        return 1
     except Exception as exc:
         # Do not print URLs, redirect query credentials, tokens, or tracebacks.
         message = str(exc) if type(exc) is ValueError else "The download worker stopped. Resume to retry."

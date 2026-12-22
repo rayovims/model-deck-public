@@ -1,5 +1,5 @@
 import XCTest
-@testable import Ownlight
+@testable import ModelDeck
 
 final class TaskTests: XCTestCase {
     private let assistantProject = "dddd00000000000000000071"
@@ -91,7 +91,7 @@ final class TaskTests: XCTestCase {
         let index: TaskIndex = try await api.request("orchestration")
         XCTAssertTrue(index.runtime.ready)
         XCTAssertEqual(index.runtime.computer?.machine, "head")
-        XCTAssertEqual(index.projects.map(\.name), ["General assistant", "ownlight-ios"])
+        XCTAssertEqual(index.projects.map(\.name), ["General assistant", "model-deck-ios"])
         XCTAssertEqual(index.projects.map(\.status), ["ready", "ready"])
         XCTAssertEqual(index.tasks.map(\.status), ["running", "failed", "completed"], "Newest first")
         XCTAssertEqual(index.tasks.map(\.kind), ["assistant", "coding", "coding"])
@@ -210,7 +210,7 @@ final class TaskTests: XCTestCase {
         XCTAssertEqual(planning.task.phase, "planning")
         XCTAssertTrue(planning.task.steps.isEmpty)
         XCTAssertEqual(planning.task.workers, ["demo-minimax-dual", "demo-personal-coder"])
-        XCTAssertTrue(planning.task.branch?.hasPrefix("ownlight/task-") ?? false)
+        XCTAssertTrue(planning.task.branch?.hasPrefix("model-deck/task-") ?? false)
 
         try await api.send("orchestration/tasks/\(id)/guidance", body: .object(["message": .string("Keep the retry count at three.")]))
         let guided: TaskDetail = try await api.request("orchestration/tasks/\(id)")
@@ -326,7 +326,7 @@ final class TaskTests: XCTestCase {
         XCTAssertEqual(created.source, "")
 
         let coding: CreatedTask = try await api.request("orchestration/projects", method: "POST", body: .object([
-            "kind": .string("coding"), "name": .string("ownlight-web"), "source": .string("https://github.com/demo-lab/ownlight-web"),
+            "kind": .string("coding"), "name": .string("model-deck-web"), "source": .string("https://github.com/demo-lab/model-deck-web"),
             "testCommand": .string("npm test")]))
         index = try await api.request("orchestration")
         let connecting = try XCTUnwrap(index.projects.first { $0.id == coding.id })

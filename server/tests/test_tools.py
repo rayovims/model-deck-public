@@ -11,9 +11,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import test_deck as fixture
 from support import s, MODEL, Conflict, Chunks, sse
-from ownlight_server.images import validate_images, image_content
-from ownlight_server.web import public_url, public_addresses, read_public, MAX_PAGE
-from ownlight_server.chat import TOOL_ROUNDS, TOOL_CALLS, TURN_CALLS, TOOLS_CLOSED
+from model_deck_server.images import validate_images, image_content
+from model_deck_server.web import public_url, public_addresses, read_public, MAX_PAGE
+from model_deck_server.chat import TOOL_ROUNDS, TOOL_CALLS, TURN_CALLS, TOOLS_CLOSED
 from PIL import Image
 
 
@@ -40,7 +40,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
     def storage_fixture(self):
         home = self.root / 'home'
         home.mkdir()
-        self.deck.root = home / 'models/ownlight'
+        self.deck.root = home / 'models/model-deck'
         self.deck.root.mkdir(parents=True)
         config = home / 'config.yaml'
         config.write_text('models: {}')
@@ -95,7 +95,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_brave_key_encrypted_survives_restart_and_removal(self):
         key = 'brave-canary-' + 'K' * 24
-        response = await self.client.put('/bridge/ownlight/settings/brave', json={'key': key})
+        response = await self.client.put('/bridge/model-deck/settings/brave', json={'key': key})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {'hasBraveKey': True})
         self.assertNotIn(key, json.dumps(self.deck.db.get('settings', 'brave')))
@@ -106,7 +106,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
     async def test_brave_request_and_bounded_sanitized_results(self):
         self.deck.save_brave_key('brave-canary-value')
         data = {'web': {'results': [{'title': 'A &amp; B', 'url': 'https://example.org', 'description': 'x' * 4000}, {'url': 'http://127.0.0.1'}]}}
-        with patch('ownlight_server.web.read_public', AsyncMock(return_value=('https://api.search.brave.com/', 'application/json', json.dumps(data)))) as read:
+        with patch('model_deck_server.web.read_public', AsyncMock(return_value=('https://api.search.brave.com/', 'application/json', json.dumps(data)))) as read:
             result = await self.deck.web_tool('web_search', {'query': ' local model '})
         self.assertEqual(result['query'], 'local model'); self.assertEqual(len(result['results']), 1)
         self.assertEqual(result['results'][0]['title'], 'A & B'); self.assertEqual(len(result['results'][0]['description']), 1400)
@@ -119,7 +119,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_web_page_discards_scripts_and_bounds_text(self):
         html = '<title>Title</title><script>SECRET_SCRIPT</script><style>SECRET_STYLE</style><p>' + 'text ' * 5000 + '</p><a href="/source">Source</a>'
-        with patch('ownlight_server.web.read_public', AsyncMock(return_value=('https://example.org/', 'text/html', html))):
+        with patch('model_deck_server.web.read_public', AsyncMock(return_value=('https://example.org/', 'text/html', html))):
             result = await self.deck.web_tool('web_fetch', {'url': 'https://example.org'})
         self.assertEqual(result['title'], 'Title'); self.assertNotIn('SECRET', result['text'])
         self.assertLessEqual(len(result['text']), 14000); self.assertTrue(result['truncated'])
@@ -150,7 +150,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t['function']['name'] for t in self.payloads[-1]['tools']], ['web_fetch'])
         await self.finish(ident, {'content': 'Follow up'})
         self.assertIn('tool', [m['role'] for m in self.payloads[-1]['messages']])
-        self.assertEqual(self.deck.db.get('requests', reply['id'])['status'], 'completed')
+        self.assertEqual(self.deck.traces[reply['id']].data['status'], 'completed')
 
     async def test_stop_during_tool_batch_repairs_history_and_releases_guard(self):
         self.parts = self.tool_stream(2); started = asyncio.Event(); never = asyncio.Event()
@@ -190,7 +190,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final['messages'][-1]['role'], 'tool'); self.assertEqual(json.loads(final['messages'][-1]['content']), {'text': 'source', 'note': TOOLS_CLOSED})
         self.assertNotIn('note', json.loads(final['messages'][-3]['content']))
         self.assertTrue(self.payloads[-2].get('tools')); self.assertFalse(s.RT.requests)
-        self.assertEqual(self.deck.db.get('requests', reply['id'])['status'], 'completed')
+        self.assertEqual(self.deck.traces[reply['id']].data['status'], 'completed')
 
     async def test_tool_call_budget_refuses_the_rest_of_a_turn_and_the_model_answers(self):
         self.parts = ToolsWhileOffered(self, TURN_CALLS); ident = self.deck.new_chat(MODEL)['id']
@@ -248,7 +248,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('-m ' + str(folder / names[0]), cmd); self.assertIn('--mmproj ' + str(folder / names[2]), cmd); self.assertIn('--no-mmproj-offload', cmd)
 
     async def test_vllm_tools_enable_only_with_supported_metadata_and_parser(self):
-        from ownlight_server.capabilities import artifact_capabilities
+        from model_deck_server.capabilities import artifact_capabilities
         ident = 'a' * 24; folder = self.deck.root / ident; folder.mkdir(parents=True)
         artifact = {'id': ident, 'repo': 'fixture/model', 'format': 'safetensors', 'total': 100, 'files': [], 'destinations': ['head']}
         (folder / 'config.json').write_text(json.dumps({'model_type': 'qwen2_5_vl', 'vision_config': {}, 'max_position_embeddings': 32768}))
@@ -337,7 +337,7 @@ class DeckToolsTests(unittest.IsolatedAsyncioTestCase):
         import shutil
         original = shutil.rmtree
         def slow(path): started.set(); finish.wait(3); original(path)
-        with patch('ownlight_server.storage.shutil.rmtree', side_effect=slow):
+        with patch('model_deck_server.storage.shutil.rmtree', side_effect=slow):
             task = asyncio.create_task(self.deck.delete_storage(preview['token']))
             while not started.is_set(): await asyncio.sleep(.01)
             task.cancel(); await asyncio.sleep(.03); self.assertFalse(task.done())
@@ -382,7 +382,7 @@ class PublicWebTests(unittest.IsolatedAsyncioTestCase):
 
     async def mock_read(self, handler, url='https://example.org/page', headers=None):
         client = httpx.AsyncClient
-        with patch('ownlight_server.web.public_addresses', AsyncMock(return_value=['93.184.215.14'])), patch('ownlight_server.web.httpx.AsyncClient', side_effect=lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs)):
+        with patch('model_deck_server.web.public_addresses', AsyncMock(return_value=['93.184.215.14'])), patch('model_deck_server.web.httpx.AsyncClient', side_effect=lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs)):
             return await read_public(url, headers)
 
     async def test_connection_is_pinned_and_tls_uses_original_hostname(self):

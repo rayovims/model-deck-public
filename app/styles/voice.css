@@ -1,0 +1,236 @@
+@layer components {
+  .voice-page {
+    padding: 28px var(--gutter);
+    overflow: auto;
+    height: 100%;
+  }
+  .voice-heading {
+    margin-bottom: 16px;
+  }
+  .voice-page h1 {
+    font-size: 28px;
+    font-weight: 700;
+  }
+  .voice-page h2 {
+    font-size: 17px;
+    font-weight: 600;
+  }
+  .voice-page p {
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .voice-model {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    max-width: 760px;
+    margin-bottom: 28px;
+    padding: 14px 16px;
+    border-radius: var(--radius-group);
+    background: var(--panel);
+  }
+  .voice-model p {
+    font-size: 13px;
+  }
+  .voice-layout {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr);
+    gap: 40px;
+  }
+  .voice-layout > * {
+    min-width: 0;
+  }
+  .voice-side section + section {
+    margin-top: 32px;
+  }
+  .voice-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .voice-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .voice-list > li {
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .voice-row-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .voice-row-head span,
+  .voice-script-link span,
+  .voice-take-head span {
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .voice-page audio {
+    width: 100%;
+    height: 36px;
+  }
+  .voice-script-link {
+    display: grid;
+    gap: 2px;
+    width: 100%;
+    padding: 4px 8px;
+    border-radius: var(--radius-control);
+    text-align: left;
+  }
+  .voice-script-link:hover {
+    background: var(--raised);
+  }
+  .voice-script-link[aria-current] strong {
+    color: var(--signal);
+  }
+  .voice-form,
+  .voice-script-head {
+    display: grid;
+    gap: 10px;
+    max-width: 640px;
+  }
+  .voice-form > label,
+  .voice-script-head > label {
+    display: grid;
+    gap: 6px;
+  }
+  .voice-script-head {
+    margin-bottom: 12px;
+  }
+  .voice-lines,
+  .voice-takes {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .voice-line {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 12px;
+    padding: 20px 0;
+    border-top: 1px solid var(--hairline);
+  }
+  .voice-line-number {
+    padding-top: 10px;
+    color: var(--text-muted);
+    font-size: 13px;
+    text-align: right;
+  }
+  .voice-line-body {
+    display: grid;
+    gap: 8px;
+    max-width: 720px;
+  }
+  .voice-words {
+    display: grid;
+    gap: 8px;
+  }
+  /* Word tags show only on the line being edited, keyboard focus included. */
+  .voice-words .voice-tags {
+    display: none;
+  }
+  .voice-words:focus-within .voice-tags {
+    display: flex;
+  }
+  .voice-tags,
+  .voice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .voice-actions {
+    gap: 8px;
+  }
+  .voice-hint,
+  .voice-kept,
+  .voice-take-note {
+    font-size: 13px;
+  }
+  .voice-script > .voice-hint {
+    max-width: 640px;
+    margin-bottom: 4px;
+  }
+  .voice-take {
+    display: grid;
+    gap: 6px;
+    padding: 12px 0;
+    border-top: 1px solid var(--hairline);
+  }
+  .voice-take-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .voice-page .voice-take-error {
+    color: var(--error);
+    font-size: 13px;
+  }
+  .voice-script > .voice-actions {
+    margin-top: 20px;
+  }
+  .voice-script > p {
+    margin-top: 8px;
+    font-size: 13px;
+  }
+  .voice-pick {
+    padding-top: 8px;
+  }
+  .voice-dialog {
+    max-width: 560px;
+  }
+  .voice-passage {
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: var(--radius-group);
+    background: var(--hole);
+    font-size: 16px;
+    line-height: 1.5;
+    max-width: 54ch;
+  }
+  .voice-file {
+    display: grid;
+    gap: 6px;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .voice-consent {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  @media (max-width: 800px),
+    (hover: none) and (pointer: coarse) and (max-height: 600px) {
+    .voice-page {
+      padding-top: 16px;
+    }
+    .voice-page h1 {
+      font-size: 32px;
+    }
+    .voice-layout {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 28px;
+    }
+    .voice-model {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+    .voice-model > button {
+      grid-column: 1 / -1;
+    }
+    .voice-line {
+      grid-template-columns: 20px minmax(0, 1fr);
+      gap: 8px;
+    }
+  }
+}

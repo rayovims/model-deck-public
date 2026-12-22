@@ -1,0 +1,21 @@
+[Unit]
+Description=Model Deck task orchestrator with isolated Hermes agents
+After=network-online.target model-deck-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/model-deck/service
+EnvironmentFile=%h/model-deck/service.env
+ExecStart=%h/model-deck/service-venv/bin/python -m model_deck_orchestrator.service
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryMax=4G
+TasksMax=256
+
+[Install]
+WantedBy=default.target

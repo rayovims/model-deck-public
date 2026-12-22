@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import {
   base64url,
   createRemoteJWKSet,
@@ -36,7 +37,7 @@ function randomToken() {
 export function cookieName(request: Request, name: string) {
   return (
     (new URL(request.url).protocol === 'https:' ? '__Host-' : '') +
-    'ownlight_' +
+    'model_deck_' +
     name
   );
 }
@@ -47,12 +48,7 @@ export function cookieValue(request: Request, name: string) {
     .map((value) => value.trim());
   const current = entries.find((value) => value.startsWith(key));
   if (current !== undefined) return current.slice(key.length);
-  // Keep existing sessions and signed-out markers valid during the rename.
-  const legacy = key.replace('ownlight_', 'talos_');
-  return (
-    entries.find((value) => value.startsWith(legacy))?.slice(legacy.length) ||
-    ''
-  );
+  return '';
 }
 function setCookie(
   response: Response,
@@ -64,11 +60,6 @@ function setCookie(
   response.headers.append(
     'Set-Cookie',
     `${cookieName(request, name)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}` +
-      (new URL(request.url).protocol === 'https:' ? '; Secure' : ''),
-  );
-  response.headers.append(
-    'Set-Cookie',
-    `${cookieName(request, name).replace('ownlight_', 'talos_')}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` +
       (new URL(request.url).protocol === 'https:' ? '; Secure' : ''),
   );
 }
@@ -88,7 +79,7 @@ function redirect(location: string) {
 }
 
 export type AuthSettings = {
-  db?: D1Database;
+  db?: DatabaseSync;
   owner: string;
   origin: string;
   googleId?: string;
@@ -96,8 +87,6 @@ export type AuthSettings = {
   resendKey?: string;
   emailFrom?: string;
   name?: string;
-  // Only OpenAI Sites serves the ChatGPT sign-in and sign-out endpoints.
-  chatgpt?: boolean;
   fetch?: typeof fetch;
   googleKeys?: JWTVerifyGetKey;
 };
@@ -125,13 +114,16 @@ export function createAuth(settings: AuthSettings) {
   function statement(sql: string, ...values: (string | number)[]) {
     if (!settings.db)
       throw new PolicyError('Sign-in is unavailable. Try again later.', 503);
-    return settings.db.prepare(sql).bind(...values);
+    return { query: settings.db.prepare(sql), values };
   }
   async function run(sql: string, ...values: (string | number)[]) {
-    return statement(sql, ...values).run();
+    const { query, values: bound } = statement(sql, ...values);
+    return Number(query.run(...bound).changes);
   }
   async function one<T>(sql: string, ...values: (string | number)[]) {
-    return statement(sql, ...values).first<T>();
+    const { query, values: bound } = statement(sql, ...values);
+    const row = query.get(...bound);
+    return row ? ({ ...row } as T) : null;
   }
   function isOwner(email: string) {
     return !!owner && normalize(email) === owner;
@@ -199,18 +191,20 @@ export function createAuth(settings: AuthSettings) {
       stamp,
       max,
     );
-    if (!result.meta.changes)
+    if (!result)
       throw new PolicyError('Too many sign-in attempts. Try again later.', 429);
   }
   async function limits(request: Request, kind: 'email' | 'google') {
     await cleanExpired();
     const google = kind === 'google';
     const seconds = google ? ATTEMPT_SECONDS : LINK_SECONDS;
-    await rateLimit(kind + ':global', google ? 200 : 100, seconds);
     const ip = await tokenHash(
       request.headers.get('cf-connecting-ip') || 'unknown',
     );
+    // The caller's own limit comes first, so one address cannot use up the
+    // limit everyone shares and lock the owner out.
     await rateLimit(kind + ':ip:' + ip, google ? 30 : 20, seconds);
+    await rateLimit(kind + ':global', google ? 200 : 100, seconds);
   }
   async function identity(request: Request) {
     const token = cookieValue(request, 'session');
@@ -421,35 +415,17 @@ export function createAuth(settings: AuthSettings) {
       if (path === 'options' && request.method === 'GET')
         return json({ ...options(), origin: origin() });
       if (path.startsWith('google/')) return await google(request, path);
-      if (!['magic-link', 'verify', 'logout', 'chatgpt'].includes(path))
+      if (!['magic-link', 'verify', 'logout'].includes(path))
         return json({ error: 'Not found.' }, 404);
       if (request.method !== 'POST')
         return json({ error: 'Use POST for this action.' }, 405);
       csrf(request);
       const input = await body(request);
-      if (path === 'logout' || path === 'chatgpt') {
-        const logout = path === 'logout';
-        if (!logout && !settings.chatgpt)
-          throw new PolicyError(
-            'ChatGPT sign-in is not offered here. Use another option.',
-            404,
-          );
+      if (path === 'logout') {
         await revoke(request);
-        const destination = !logout
-          ? '/signin-with-chatgpt?return_to=' +
-            encodeURIComponent(authReturnTo(input.returnTo))
-          : settings.chatgpt
-            ? '/signout-with-chatgpt?return_to=%2Fsign-in'
-            : '/sign-in';
-        const response = json({ redirect: destination });
+        const response = json({ redirect: '/sign-in' });
         setCookie(response, request, 'session', '', 0);
-        setCookie(
-          response,
-          request,
-          'signed_out',
-          logout ? '1' : '',
-          logout ? SESSION_SECONDS : 0,
-        );
+        setCookie(response, request, 'signed_out', '1', SESSION_SECONDS);
         return await clearAttempt(request, response);
       }
       if (path === 'magic-link') {

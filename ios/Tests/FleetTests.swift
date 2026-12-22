@@ -1,6 +1,6 @@
 import XCTest
 import UIKit
-@testable import Ownlight
+@testable import ModelDeck
 
 /// The fleet helper and the reply renderer, checked against
 /// the same rules the web client applies.
@@ -243,6 +243,22 @@ final class FleetTests: XCTestCase {
         XCTAssertEqual(repositoryCopyPlace(state, repo: "demo-lab/Qwen-Coder-30B-GGUF", fleet: fleet), "Dual 5090")
     }
 
+    func testALinuxPCCanBeTheHeadAndRunsTheProfilesItsCopiesAllow() throws {
+        let kind = try JSONDecoder().decode(Machine.self, from: Data("""
+        {"id":"head","name":"Workshop PC","role":"Head","online":false,"label":"Workshop","kind":"linux-pc"}
+        """.utf8))
+        let fleet = Fleet(machines: [kind, Machine(id: "render", name: "Render box", role: "Standalone", online: true,
+                                                   label: "Render", kind: "linux-pc")], disks: [], groups: [])
+        let head = try XCTUnwrap(fleet.machine("head"))
+        XCTAssertEqual(head.kind, .linuxPC)
+        XCTAssertEqual(head.kind.label, "Linux PC")
+        XCTAssertEqual(fleet.label("head"), "Workshop")
+        XCTAssertTrue(head.gpuMemoryLeads, "Its graphics memory leads, as on a Windows PC")
+        var artifact = try XCTUnwrap(DemoBackend().initialState().artifacts.first { $0.format == "gguf" })
+        artifact.destinations = ["render"]
+        XCTAssertEqual(fleet.profileMachine(artifact), "render")
+    }
+
     func testAWindowsPCIsInferredFromItsNameAndKeepsItsPowerState() {
         func pc(_ power: MachinePower?) -> Fleet {
             Fleet(machines: [Machine(id: "dual-5090", name: "Dual RTX 5090 desktop", role: "Standalone", online: false,
@@ -326,13 +342,13 @@ final class FleetTests: XCTestCase {
         XCTAssertTrue(pc.errors(fleet: fleet)["home"]?.contains("absolute Windows path with forward slashes") == true,
                       "\(pc.errors(fleet: fleet))")
         pc.home = "C:/Users/owner"
-        pc.models = "D:/ownlight/models"
+        pc.models = "D:/model-deck/models"
         pc.mac = "00-00-5E-00-53-01"
         pc.broadcast = "192.168.1.255"
         XCTAssertTrue(pc.errors(fleet: fleet).values.allSatisfy(\.isEmpty), "\(pc.errors(fleet: fleet))")
         XCTAssertTrue(pc.entry.contains("\"kind\" : \"windows-pc\""), pc.entry)
         XCTAssertTrue(pc.entry.contains("\"mac\" : \"00:00:5e:00:53:01\""), "The MAC address is written the way the guard stores it")
-        XCTAssertTrue(pc.entry.contains("\"models\" : \"D:/ownlight/models\""), pc.entry)
+        XCTAssertTrue(pc.entry.contains("\"models\" : \"D:/model-deck/models\""), pc.entry)
         pc.mac = "00:00:5e"
         XCTAssertTrue(pc.errors(fleet: fleet)["mac"]?.contains("six hex pairs") == true)
         pc.broadcast = "192.168.1.256"

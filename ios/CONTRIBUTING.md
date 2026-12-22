@@ -21,7 +21,7 @@ that produced it.
 Interface copy, design and the rules for requests and live measurements are in
 [AGENTS.md](AGENTS.md); the visual system is in [DESIGN.md](DESIGN.md). Behaviour
 mirrors the web client in the
-[Ownlight repository](https://github.com/rayovims/ownlight-public);
+[Model Deck repository](https://github.com/rayovims/model-deck-public);
 change both together where a rule says so. Never commit addresses, logins, keys,
 team IDs or model paths from your own installation.
 

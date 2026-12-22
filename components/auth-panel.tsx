@@ -79,13 +79,10 @@ export function AuthPanel({
   confirm = false,
   ownerOnly = false,
   unavailable = false,
-  chatgpt = false,
 }: {
   confirm?: boolean;
   ownerOnly?: boolean;
   unavailable?: boolean;
-  // ChatGPT sign-in exists only where OpenAI Sites serves its endpoints.
-  chatgpt?: boolean;
 }) {
   const appName = useProductName();
   const [email, setEmail] = useState('');
@@ -224,34 +221,23 @@ export function AuthPanel({
           </div>
         ) : (
           <>
-            {(options?.google || chatgpt) && (
+            {options?.google && (
               <>
                 <div className="auth-actions">
-                  {options?.google && (
-                    <a
-                      href={
-                        '/api/auth/google/start?' +
-                        new URLSearchParams({ return_to: returnTo })
-                      }
-                      target="_top"
-                      className={buttonVariants({ variant: 'secondary' })}
-                    >
-                      Continue with Google
-                    </a>
-                  )}
-                  {chatgpt && (
-                    <Button
-                      variant="secondary"
-                      disabled={!ready || !!pending}
-                      onClick={() => void act('chatgpt', { returnTo })}
-                    >
-                      {pending === 'chatgpt'
-                        ? 'Opening ChatGPT…'
-                        : 'Continue with ChatGPT'}
-                    </Button>
-                  )}
+                  <a
+                    href={
+                      '/api/auth/google/start?' +
+                      new URLSearchParams({ return_to: returnTo })
+                    }
+                    target="_top"
+                    className={buttonVariants({ variant: 'secondary' })}
+                  >
+                    Continue with Google
+                  </a>
                 </div>
-                <div className="auth-divider">or use an email link</div>
+                {options.magicLink && (
+                  <div className="auth-divider">or use an email link</div>
+                )}
               </>
             )}
             {message ? (
@@ -317,7 +303,9 @@ export function AuthPanel({
             ) : (
               !options.magicLink && (
                 <output className="helper">
-                  Email sign-in is unavailable. Use another option above.
+                  {options.google
+                    ? 'Email sign-in is not set up here. Continue with Google above.'
+                    : 'No sign-in method is set up. Add Google or email sign-in settings, then restart Model Deck.'}
                 </output>
               )
             )}

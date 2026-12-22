@@ -1,5 +1,5 @@
 import XCTest
-@testable import Ownlight
+@testable import ModelDeck
 
 /// The Developer monitor, durable sessions, parallel admission and the maximum
 /// settings measurement, checked against the offline fixture backend.
@@ -688,7 +688,7 @@ final class MonitorTests: XCTestCase {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MonitorStubURLProtocol.self]
         let session = URLSession(configuration: configuration)
-        let client = DeckAPI(baseURL: URL(string: "https://fixture.example/bridge/ownlight")!,
+        let client = DeckAPI(baseURL: URL(string: "https://fixture.example/bridge/model-deck")!,
                              token: "unit-test-fixture-key-never-live", session: session)
         session.invalidateAndCancel()
         return client

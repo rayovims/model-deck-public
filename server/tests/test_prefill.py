@@ -3,8 +3,24 @@ import tempfile
 import unittest
 from pathlib import Path
 from support import s
-from ownlight_server.state import DeckStore, Trace
-from ownlight_server.prefill import CacheScale, PrefillProgress, counters
+from model_deck_server.state import DeckStore, Trace
+from model_deck_server.prefill import CacheScale, PrefillProgress, StreamMeasurements, counters
+
+
+class TranslatedMeasurements(unittest.TestCase):
+    def test_unknown_cache_changed_prompt_and_late_updates_do_not_move_the_cursor(self):
+        meter = StreamMeasurements()
+        def observe(**fields):
+            p = dict(total=8192, processed=4096, cache=2048)
+            return meter.observe({'prompt_progress': {**p, **fields}})
+        for value in (None, True, -1, 4097, 1.5, '1'):
+            self.assertIsNone(observe(cache=value))
+        self.assertEqual(observe(other='ignored'), dict(total=8192, processed=4096, cache=2048))
+        for changed in [dict(cache=0), dict(total=9000), dict(processed=9000), dict(processed=3000)]:
+            self.assertIsNone(observe(**changed))
+        self.assertIsNone(meter.observe({'choices': [{'delta': {'reasoning_content': 'next'}}]}))
+        self.assertIsNone(observe(processed=8192))
+        self.assertIsNotNone(StreamMeasurements().observe({'prompt_progress': dict(total=8, cache=0, processed=3)}))
 
 
 def metrics(queries, hits, usage, running=1, waiting=0):

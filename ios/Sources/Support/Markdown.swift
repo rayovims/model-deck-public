@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Mirrors the web client's reply rendering (ownlight/components/markdown.tsx):
+/// Mirrors the web client's reply rendering (model-deck/components/markdown.tsx):
 /// GitHub tables, task lists and fenced code with a copy action, raw HTML shown as
 /// text, links only to public HTTP(S) addresses, and images as links.
 enum Markdown {

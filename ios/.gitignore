@@ -16,6 +16,6 @@ xcuserdata/
 *.provisionprofile
 # Impeccable's local decision pages and review captures.
 .impeccable/
-# Keep Ownlight.xcodeproj and its shared scheme for direct Xcode opening.
+# Keep ModelDeck.xcodeproj and its shared scheme for direct Xcode opening.
 # Your signing team and bundle prefix; see Config/Local.xcconfig.example.
 Config/Local.xcconfig

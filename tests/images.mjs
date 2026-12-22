@@ -136,7 +136,7 @@ for (const phone of [false, true]) {
     ).toBeVisible();
     await expect(page.getByText('8.0 GiB', { exact: true })).toBeVisible();
     await page.screenshot({
-      path: `/tmp/ownlight-create-${phone ? 'phone' : 'desktop'}-form.png`,
+      path: `/tmp/model-deck-create-${phone ? 'phone' : 'desktop'}-form.png`,
     });
     await page
       .getByLabel('Prompt', { exact: true })
@@ -285,7 +285,7 @@ for (const phone of [false, true]) {
       ),
     );
     await page.screenshot({
-      path: `/tmp/ownlight-images-${phone ? 'phone' : 'desktop'}.png`,
+      path: `/tmp/model-deck-images-${phone ? 'phone' : 'desktop'}.png`,
       fullPage: true,
     });
     assert.deepEqual(errors, []);

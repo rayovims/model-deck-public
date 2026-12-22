@@ -1,15 +1,39 @@
-# Contributing to Ownlight
+# Contributing
 
-Read [AGENTS.md](AGENTS.md), [DESIGN.md](DESIGN.md) and the component-specific
-README before making changes. The app is owner-only; preserve the authentication
-boundaries and use fixtures for tests. Never commit environment files, model
-state, API keys, signing settings, logs from a real fleet, or personal addresses.
+Run the checks for what you changed before opening a pull request.
 
-The web client, server and orchestrator are at the repository root, `server/`
-and `orchestrator/`. The native client is in `ios/`. Submit a focused pull request
-with the behavior changed and the checks you ran. Use the test commands in each
-README, and include browser verification for visual changes.
+Web client:
 
-Use `npm run format -- <changed files>` for supported web and documentation
-files. Keep native formatting consistent with adjacent Swift. The project and
-bundled font licenses are included in the source distribution.
+```sh
+npm ci
+npm test && npm run typecheck && npm run lint && npm run build
+```
+
+With `npm run dev -- --host localhost --port 4310` running, the browser
+suites (`npm run test:browser`, `npm run test:tools`, `npm run test:mobile`
+and `node tests/<name>.mjs`) use fixtures and never touch a real machine.
+
+Server, from `server/`:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.lock
+.venv/bin/python -m unittest discover -s tests
+```
+
+Orchestrator, from `orchestrator/`:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements.lock
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+Commits get a one-line imperative subject in sentence case, such as “Keep
+resident models across a server restart”, and a body only when the reason is
+not obvious. Run `oxfmt` on the TypeScript files you change; do not reformat
+files you did not otherwise touch.
+
+Interface copy, design and the rules for requests and live measurements are in
+[AGENTS.md](AGENTS.md); the visual system is in [DESIGN.md](DESIGN.md). Never
+commit addresses, logins, keys or model paths from your own installation.
+
+Report security problems privately as described in [SECURITY.md](SECURITY.md).

@@ -121,7 +121,6 @@ private struct AssistantConversationView: View {
     let modelTitle: String
     let onSend: (String, String, Bool) async -> Bool
     let onStop: () async -> Void
-    @State private var draft = ""
     /// The request id of the last accepted message, until the service lists it.
     @State private var submitted = ""
     @State private var requestID = ""
@@ -140,6 +139,10 @@ private struct AssistantConversationView: View {
     }
 
     private var task: CodingTask { detail.task }
+    private var draft: String {
+        get { store.open.taskDrafts[detail.task.id] ?? "" }
+        nonmutating set { store.open.taskDrafts[detail.task.id] = newValue }
+    }
     private var active: Bool { TaskWords.isActive(task.status) }
     private var waiting: Bool { !submitted.isEmpty && !(task.messages ?? []).contains { $0.id == submitted } }
     private var host: String { task.computer.map { store.fleet.label($0.machine) } ?? "Assistant computer" }
@@ -175,6 +178,7 @@ private struct AssistantConversationView: View {
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16)
             .frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }
+        .keepsPlace(detail.task.id)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .onChange(of: wakeSleeping) { _, _ in requestID = "" }
@@ -343,8 +347,7 @@ private struct AssistantConversationView: View {
             Toggle(isOn: $wakeSleeping) {
                 Text("Wake sleeping computers if needed").font(.deck(.footnote)).foregroundStyle(DeckTheme.muted)
             }
-            .tint(DeckTheme.accent)
-            .controlSize(.mini)
+            .toggleStyle(DeckToggleStyle())
             .disabled(store.isBusy || active || waiting)
             .accessibilityIdentifier("wake-sleeping")
             if !sleeping.isEmpty {
@@ -356,7 +359,7 @@ private struct AssistantConversationView: View {
     }
 
     private var input: some View {
-        TextField("Message your assistant", text: $draft,
+        TextField("Message your assistant", text: Binding(get: { draft }, set: { draft = $0 }),
                   prompt: Text("Ask a question or describe what to do on \(host)").foregroundStyle(DeckTheme.muted), axis: .vertical)
             .lineLimit(1...(typeSize.isAccessibilitySize ? 3 : 5))
             .font(.deck(.body)).foregroundStyle(DeckTheme.text)
@@ -414,12 +417,15 @@ private struct CodingTaskView: View {
     let onStop: () async -> Void
     let onRetry: () async -> Void
     let onGuidance: (String) async -> Bool
-    @State private var guidance = ""
     @State private var sendingGuidance = false
     @State private var copied = false
     @FocusState private var guidanceFocused: Bool
 
     private var task: CodingTask { detail.task }
+    private var guidance: String {
+        get { store.open.taskDrafts[detail.task.id] ?? "" }
+        nonmutating set { store.open.taskDrafts[detail.task.id] = newValue }
+    }
     private var active: Bool { TaskWords.isActive(task.status) }
     private var unavailable: Bool { store.taskIndexError != nil || store.state?.locked == true }
     private var disabled: Bool { store.isBusy || unavailable || !store.isReachable }
@@ -600,7 +606,7 @@ private struct CodingTaskView: View {
     }
 
     private var guidanceInput: some View {
-        TextField("Guidance for the team", text: $guidance,
+        TextField("Guidance for the team", text: Binding(get: { guidance }, set: { guidance = $0 }),
                   prompt: Text("Add guidance for the next stage").foregroundStyle(DeckTheme.muted), axis: .vertical)
             .lineLimit(1...4)
             .font(.deck(.body)).foregroundStyle(DeckTheme.text)

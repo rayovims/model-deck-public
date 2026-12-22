@@ -7,8 +7,17 @@ export type View =
   | 'chat'
   | 'tasks'
   | 'studio'
-  | 'images';
-export type Engine = 'llama.cpp' | 'vllm' | 'mlx' | 'sglang' | 'ds4' | 'ninfer';
+  | 'images'
+  | 'voice'
+  | 'usage';
+export type Engine =
+  | 'llama.cpp'
+  | 'vllm'
+  | 'mlx'
+  | 'sglang'
+  | 'sglang-omni'
+  | 'ds4'
+  | 'ninfer';
 export type NInferSettings = {
   device: number;
   speculation: 'none' | 'mtp' | 'dflash' | 'dflash2';
@@ -61,6 +70,7 @@ export type Model = {
     thinkingKey?: 'thinking' | 'enable_thinking';
     tools?: boolean;
     vision?: boolean;
+    speech?: boolean;
     parallelEditable?: boolean;
     parallelMax?: number;
     speculationModes?: string[];
@@ -141,7 +151,7 @@ export type Machine = {
   role: string;
   online: boolean;
   label?: string;
-  kind?: 'dgx-spark' | 'mac-studio' | 'windows-pc' | 'machine';
+  kind?: 'dgx-spark' | 'mac-studio' | 'windows-pc' | 'linux-pc' | 'machine';
   group?: string | null;
   standalone?: boolean;
   engines?: string[];

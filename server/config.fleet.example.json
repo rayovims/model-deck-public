@@ -1,0 +1,90 @@
+{
+  "server": {
+    "api": { "host": "127.0.0.1", "port": 9410 },
+    "gateway": { "host": "0.0.0.0", "port": 9292 },
+    "ollamaGateway": { "host": "0.0.0.0", "port": 11434 },
+    "stateDir": "/home/owner/model-deck/state",
+    "publicApiBase": "http://192.0.2.10:9292/v1",
+    "alertUrl": null,
+    "orchestratorUrl": "http://127.0.0.1:9460",
+    "residentModels": true,
+    "catalog": "catalog.example.json",
+    "limits": {
+      "loadTimeoutSeconds": 1200,
+      "requestSeconds": 14400,
+      "memorySettleSeconds": 240,
+      "bootUnloadAttempts": 20,
+      "bootUnloadDelaySeconds": 3
+    },
+    "tuningReview": null
+  },
+  "machines": [
+    {
+      "id": "head",
+      "name": "DGX Spark 1",
+      "label": "Spark 1",
+      "kind": "dgx-spark",
+      "role": "head",
+      "swapUrl": "http://127.0.0.1:9293",
+      "ollamaUrl": "http://127.0.0.1:11435",
+      "models": "/home/owner/models/model-deck",
+      "llamaServer": "/home/owner/llama.cpp/build/bin/llama-server",
+      "llamaSwap": {
+        "binary": "/home/owner/llama-swap/llama-swap",
+        "config": "/home/owner/llama-swap/config.yaml",
+        "profilesDir": "/home/owner/model-deck/profiles",
+        "unit": "llama-swap.service"
+      },
+      "vllmImage": null,
+      "memory": {
+        "totalGiB": 121,
+        "budgetGiB": 112,
+        "weightsMaxGiB": 105,
+        "defaultModelGiB": 90,
+        "idleMinAvailableGiB": 96
+      }
+    },
+    {
+      "id": "worker",
+      "name": "DGX Spark 2",
+      "label": "Spark 2",
+      "kind": "dgx-spark",
+      "role": "partner",
+      "ssh": "owner@192.0.2.12"
+    },
+    {
+      "id": "mac-studio",
+      "name": "Mac Studio",
+      "label": "Mac Studio",
+      "kind": "mac-studio",
+      "role": "standalone",
+      "ssh": "owner@192.0.2.21",
+      "swapUrl": "http://192.0.2.21:9293",
+      "python": "/Users/owner/mlx-env/bin/python3",
+      "home": "/Users/owner",
+      "memory": { "budgetGiB": 240 }
+    },
+    {
+      "id": "gpu-pc",
+      "name": "GPU desktop",
+      "label": "GPU PC",
+      "kind": "windows-pc",
+      "role": "standalone",
+      "ssh": "owner@192.0.2.30",
+      "swapUrl": "http://192.0.2.30:9293",
+      "python": "C:/Users/owner/AppData/Local/Programs/Python/Python312/python.exe",
+      "home": "C:/Users/owner",
+      "models": "D:/model-deck/models",
+      "power": { "mac": "00:00:5e:00:53:01", "broadcast": "192.0.2.255" }
+    }
+  ],
+  "groups": [
+    {
+      "id": "spark-pair",
+      "name": "DGX Spark pair",
+      "label": "Spark pair",
+      "members": ["head", "worker"]
+    }
+  ],
+  "studio": { "url": "http://192.0.2.30:8190", "machine": "gpu-pc" }
+}

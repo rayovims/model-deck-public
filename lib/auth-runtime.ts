@@ -1,42 +1,41 @@
-import { ownlightEnvironment } from '@/lib/environment';
-import { env } from 'cloudflare:workers';
 import { createAuth } from './auth-service';
 import { productName } from './product-name';
+import { authDatabase, setting } from './settings';
 
-const values = ownlightEnvironment(env as unknown as Record<string, unknown>);
-const setting = (key: string) =>
-  typeof values[key] === 'string' ? (values[key] as string) : '';
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
 export function appName() {
-  return productName(values.OWNLIGHT_NAME);
+  return productName(setting('MODEL_DECK_NAME'));
 }
 
-// Only OpenAI Sites sets the identity headers ChatGPT sign-in relies on.
-export function sitesIdentity() {
-  return setting('OWNLIGHT_TRUST_SITES_IDENTITY') === '1';
+// `npm run dev` with MODEL_DECK_LOCAL_OWNER=1 lets this machine act as the
+// owner. vite.config.ts checks the peer and sets the header; a production
+// build has nothing that strips a forged one, so it never honours it.
+export function localPreview(headers: Headers) {
+  const host = (headers.get('host') || '').replace(/:\d+$/, '');
+  return (
+    process.env.NODE_ENV === 'development' &&
+    setting('MODEL_DECK_LOCAL_OWNER') === '1' &&
+    headers.get('x-model-deck-loopback') === '1' &&
+    LOCAL_HOSTS.includes(host)
+  );
 }
 
-// A local preview acting as the owner mutates from its own origin, whatever
-// OWNLIGHT_ORIGIN holds.
-export function appOrigin(request: Request) {
-  const url = new URL(request.url);
-  const local =
-    setting('OWNLIGHT_LOCAL_OWNER') === '1' &&
-    request.headers.get('x-ownlight-loopback') === '1' &&
-    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  return local ? url.origin : setting('OWNLIGHT_ORIGIN');
+export function appOrigin(headers: Headers) {
+  return localPreview(headers)
+    ? `http://${headers.get('host')}`
+    : setting('MODEL_DECK_ORIGIN');
 }
 
-export function authFor(request: Request) {
+export function authFor(headers: Headers) {
   return createAuth({
-    db: values.DB as D1Database | undefined,
-    owner: setting('OWNLIGHT_OWNER_EMAIL'),
-    origin: appOrigin(request),
+    db: authDatabase(),
+    owner: setting('MODEL_DECK_OWNER_EMAIL'),
+    origin: appOrigin(headers),
     googleId: setting('AUTH_GOOGLE_ID'),
     googleSecret: setting('AUTH_GOOGLE_SECRET'),
     resendKey: setting('RESEND_API_KEY'),
     emailFrom: setting('NOTIFY_FROM'),
     name: appName(),
-    chatgpt: sitesIdentity(),
   });
 }

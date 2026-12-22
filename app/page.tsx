@@ -1,19 +1,14 @@
 import { Deck } from '@/components/deck';
 import { AuthPanel } from '@/components/auth-panel';
-import { sitesIdentity } from '@/lib/auth-runtime';
-import { getChatGPTUser, isOwner } from './chatgpt-auth';
+import { isOwner, signedInEmail } from './owner';
 
 export const dynamic = 'force-dynamic';
 
 export default async function Home() {
   try {
-    const user = await getChatGPTUser();
-    return isOwner(user) ? (
-      <Deck />
-    ) : (
-      <AuthPanel ownerOnly={!!user} chatgpt={sitesIdentity()} />
-    );
+    const email = await signedInEmail();
+    return isOwner(email) ? <Deck /> : <AuthPanel ownerOnly={!!email} />;
   } catch {
-    return <AuthPanel unavailable chatgpt={sitesIdentity()} />;
+    return <AuthPanel unavailable />;
   }
 }

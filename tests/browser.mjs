@@ -360,6 +360,149 @@ try {
     await page.keyboard.press('Escape');
   });
   await check(
+    'Launch builds the install-and-launch command for the chosen app',
+    async () => {
+      await page
+        .getByRole('button', { name: 'Developer', exact: true })
+        .click();
+      await page.getByRole('button', { name: 'Connect an app' }).click();
+      await expect(
+        page.getByRole('tab', { name: 'Launch', exact: true }),
+      ).toHaveAttribute('aria-selected', 'true');
+      await page.getByRole('combobox', { name: 'Connection model' }).click();
+      await page
+        .getByRole('option', { name: fixture.profile.name, exact: true })
+        .click();
+      const command = page.getByLabel('Launch command', { exact: true });
+      const apps = page.getByRole('radiogroup', { name: 'App to launch' });
+      await expect(
+        apps.getByRole('radio', { name: 'Claude Code', exact: true }),
+      ).toHaveAttribute('aria-checked', 'true');
+      await expect(command).toContainText(
+        'model-deck launch claude --model ' + fixture.profile.id,
+      );
+      await apps.getByRole('radio', { name: 'Codex CLI', exact: true }).click();
+      const text = await command.innerText();
+      const origin = new URL(state.apiBase).origin;
+      assert.ok(
+        text.startsWith(
+          'curl -fsS --create-dirs -o ~/.local/bin/model-deck ' +
+            origin +
+            '/model-deck/cli && ',
+        ),
+        text,
+      );
+      assert.ok(
+        text.endsWith(
+          ' && ~/.local/bin/model-deck launch codex --model ' +
+            fixture.profile.id,
+        ),
+        text,
+      );
+      const tab = page.getByRole('tabpanel', { name: 'Launch' });
+      await expect(tab).toContainText('~/.codex/config.toml stays as it is.');
+      await expect(
+        tab.locator('code', {
+          hasText: 'model-deck launch codex --model ' + fixture.profile.id,
+        }),
+      ).toBeVisible();
+      await page
+        .context()
+        .grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.getByRole('button', { name: 'Copy launch command' }).click();
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        text,
+      );
+      const noTools = 'This model has no tool calling';
+      await expect(tab).not.toContainText(noTools);
+      fixture.profile.capabilities.tools = false;
+      await expect(tab).toContainText(noTools);
+      fixture.profile.capabilities.tools = true;
+      await expect(tab).not.toContainText(noTools);
+      await page.screenshot({ path: '.test-output/launch-command.png' });
+      const systems = page.getByRole('radiogroup', {
+        name: 'Operating system',
+      });
+      await expect(
+        systems.getByRole('radio', { name: 'Mac or Linux', exact: true }),
+      ).toHaveAttribute('aria-checked', 'true');
+      await systems
+        .getByRole('radio', { name: 'Windows', exact: true })
+        .click();
+      const rerun =
+        'python $HOME\\.model-deck\\model-deck.py launch codex --model ' +
+        fixture.profile.id;
+      await expect(command).toHaveText(
+        'New-Item -ItemType Directory -Force $HOME\\.model-deck | Out-Null;' +
+          ' Invoke-WebRequest -UseBasicParsing ' +
+          origin +
+          '/model-deck/cli -OutFile $HOME\\.model-deck\\model-deck.py; ' +
+          rerun,
+      );
+      await expect(tab.locator('.launch-command')).toContainText('PowerShell');
+      await expect(tab).toContainText(
+        'After the first run, ' +
+          rerun +
+          ' starts it again without downloading.',
+      );
+      await expect(tab).not.toContainText('~/.local/bin');
+      const copy = page.getByRole('button', { name: 'Copy launch command' });
+      await copy.click();
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        await command.innerText(),
+      );
+      await page.screenshot({ path: '.test-output/launch-windows.png' });
+      await apps
+        .getByRole('radio', { name: 'ChatGPT app', exact: true })
+        .click();
+      await expect(command).toHaveText(
+        'The ChatGPT app setup needs a Mac for now.',
+      );
+      await expect(copy).toBeDisabled();
+      await expect(tab).not.toContainText('After the first run');
+      await expect(tab).not.toContainText('on that Mac');
+      await page.screenshot({
+        path: '.test-output/launch-windows-chatgpt.png',
+      });
+      await systems
+        .getByRole('radio', { name: 'Mac or Linux', exact: true })
+        .click();
+      await expect(command).toContainText(
+        ' && ~/.local/bin/model-deck launch chatgpt --model ' +
+          fixture.profile.id,
+      );
+      await expect(copy).toBeEnabled();
+      await expect(tab).toContainText('on that Mac');
+      await page.keyboard.press('Escape');
+    },
+  );
+  await check('Launch starts on Windows in a Windows browser', async () => {
+    const windows = await browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+      userAgent:
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' +
+        ' (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36',
+    });
+    const windowsPage = await windows.newPage();
+    windowsPage.on('pageerror', (error) => errors.push(error.message));
+    await windowsPage.route('**/api/deck/**', fixture.route);
+    await windowsPage.goto(base + '/?view=developer');
+    await windowsPage.getByRole('button', { name: 'Connect an app' }).click();
+    await expect(
+      windowsPage
+        .getByRole('radiogroup', { name: 'Operating system' })
+        .getByRole('radio', { name: 'Windows', exact: true }),
+    ).toHaveAttribute('aria-checked', 'true');
+    await expect(
+      windowsPage.getByLabel('Launch command', { exact: true }),
+    ).toContainText(
+      '; python $HOME\\.model-deck\\model-deck.py launch claude --model ',
+    );
+    await windows.close();
+  });
+  await check(
     'OpenCode model and full exports preserve selected settings and copy scope',
     async () => {
       await page
@@ -370,6 +513,7 @@ try {
       await page
         .getByRole('option', { name: 'Test CPU profile', exact: true })
         .click();
+      await page.getByRole('tab', { name: 'OpenCode', exact: true }).click();
       await expect(
         page.getByRole('tab', { name: 'OpenCode model', exact: true }),
       ).toHaveAttribute('aria-selected', 'true');
@@ -395,8 +539,8 @@ try {
         await page.getByLabel('OpenCode configuration').innerText(),
       );
       const saved =
-        config.provider['ownlight'].models['deck-' + 'd'.repeat(16)];
-      assert.deepEqual(config.provider['ownlight'].models, models);
+        config.provider['model-deck'].models['deck-' + 'd'.repeat(16)];
+      assert.deepEqual(config.provider['model-deck'].models, models);
       assert.equal(saved.limit.context, 4096);
       assert.equal(saved.options.seed, 42);
       assert.equal(saved.options.top_p, 0.9);
@@ -522,23 +666,27 @@ try {
   await check('request outage is explicit and recovers', async () => {
     await page.getByRole('button', { name: 'Developer', exact: true }).click();
     fixture.flags.requestOffline = true;
-    await expect(page.getByRole('alert')).toContainText(
-      'machine connection ended',
-    );
+    await expect(
+      page.locator('[role=alert]:not(#__next-route-announcer__)'),
+    ).toContainText('machine connection ended');
     fixture.flags.requestOffline = false;
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(
+      page.locator('[role=alert]:not(#__next-route-announcer__)'),
+    ).toHaveCount(0);
   });
   await check('offline locks runtime actions', async () => {
     await page.getByRole('button', { name: 'Library', exact: true }).click();
     fixture.flags.offline = true;
-    await expect(page.getByRole('alert')).toContainText(
-      'machine connection ended',
-    );
+    await expect(
+      page.locator('[role=alert]:not(#__next-route-announcer__)'),
+    ).toContainText('machine connection ended');
     await expect(
       page.getByRole('button', { name: 'Load', exact: true }).first(),
     ).toBeDisabled();
     fixture.flags.offline = false;
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(
+      page.locator('[role=alert]:not(#__next-route-announcer__)'),
+    ).toHaveCount(0);
   });
   await page.screenshot({
     path: '.test-output/library-desktop.png',
@@ -564,7 +712,9 @@ try {
   await check('authorization loss clears all private datasets', async () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     fixture.flags.unauthorized = true;
-    await expect(page.getByRole('alert')).toContainText('only to its owner');
+    await expect(
+      page.locator('[role=alert]:not(#__next-route-announcer__)'),
+    ).toContainText('only to its owner');
     await expect(
       page.getByText('Diagnostic model', { exact: true }),
     ).toHaveCount(0);

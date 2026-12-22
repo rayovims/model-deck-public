@@ -420,6 +420,7 @@ struct ConfigureArtifactView: View {
                                 Toggle(isOn: $cpu) {
                                     Text("CPU diagnostic mode").font(.deck(.body)).foregroundStyle(DeckTheme.text)
                                 }
+                                .toggleStyle(DeckToggleStyle())
                                 .frame(minHeight: 44)
                                 .accessibilityIdentifier("profile-cpu")
                                 Text("Enable only for a small, explicitly labeled diagnostic model.")
@@ -443,6 +444,7 @@ struct ConfigureArtifactView: View {
                                 Toggle(isOn: $eager) {
                                     Text("Eager execution").font(.deck(.body)).foregroundStyle(DeckTheme.text)
                                 }
+                                .toggleStyle(DeckToggleStyle())
                                 .frame(minHeight: 44)
                                 Text("Eager execution skips CUDA graph capture and can reduce startup memory use.")
                                     .font(.deck(.footnote)).foregroundStyle(DeckTheme.muted)
@@ -754,6 +756,7 @@ private struct NInferSection: View {
         Toggle(isOn: isOn) {
             Text(title).font(.deck(.body)).foregroundStyle(DeckTheme.text)
         }
+        .toggleStyle(DeckToggleStyle())
         .frame(minHeight: 44)
         .accessibilityIdentifier(id)
     }

@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ownlight_orchestrator.engine import Hermes, output_budget
-from ownlight_orchestrator.workspace import TaskError, plan_steps, check_scope, command, git, tool_path
+from model_deck_orchestrator.engine import Hermes, output_budget
+from model_deck_orchestrator.workspace import TaskError, plan_steps, check_scope, command, git, tool_path
 
 
 class ScopeTests(unittest.IsolatedAsyncioTestCase):
@@ -70,10 +70,10 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
             script.write_text('''import json, sys
 spec = json.loads(sys.stdin.readline())
 assert spec['maxTokens'] == 32768
-print(json.dumps({'kind': 'tool', 'name': 'ownlight_list_files', 'arguments': {}}), flush=True)
+print(json.dumps({'kind': 'tool', 'name': 'model_deck_list_files', 'arguments': {}}), flush=True)
 assert 'files' in json.loads(sys.stdin.readline())
 def call(path):
-    print(json.dumps({'kind': 'tool', 'name': 'ownlight_write_file', 'arguments': {'path': path, 'content': 'value = 1'}}), flush=True)
+    print(json.dumps({'kind': 'tool', 'name': 'model_deck_write_file', 'arguments': {'path': path, 'content': 'value = 1'}}), flush=True)
     return json.loads(sys.stdin.readline())
 assert 'error' in call('unrelated.py')
 assert call('game.py')['saved'] == 'game.py'
@@ -86,7 +86,7 @@ print(json.dumps({'kind': 'result', 'completed': ''' + repr(completed) + ''', 's
             hermes = Hermes({'hermesSource': str(root), 'hermesPython': sys.executable,
                              'inferenceUrl': 'http://fixture'}, root, None,
                             lambda *args: events.append(args))
-            with patch('ownlight_orchestrator.engine.asyncio.create_subprocess_exec', fixture):
+            with patch('model_deck_orchestrator.engine.asyncio.create_subprocess_exec', fixture):
                 if completed:
                     result = await hermes.execute('task', 'game', 'model', workspace,
                                                   'Build game', 'worker', files=['game.py'])
@@ -119,7 +119,7 @@ print(json.dumps({'kind': 'result', 'completed': ''' + repr(completed) + ''', 's
                 return await original(sys.executable, str(script), **kwargs)
             hermes = Hermes({'hermesSource': str(root), 'hermesPython': sys.executable,
                              'inferenceUrl': 'http://fixture'}, root, None, lambda *args: None)
-            with patch('ownlight_orchestrator.engine.asyncio.create_subprocess_exec', fixture):
+            with patch('model_deck_orchestrator.engine.asyncio.create_subprocess_exec', fixture):
                 return await hermes.execute('task', 'plan', 'model', workspace, 'Plan', 'review')
 
     async def test_symlinked_guidance_is_read_without_aborting_the_turn(self):
@@ -127,7 +127,7 @@ print(json.dumps({'kind': 'result', 'completed': ''' + repr(completed) + ''', 's
             (workspace / 'AGENTS.md').write_text('Use tabs.')
             (workspace / 'CLAUDE.md').symlink_to('AGENTS.md')
         result = await self.run_script('''assert spec['instructions'].count('Use tabs.') == 2
-print(json.dumps({'kind': 'tool', 'name': 'ownlight_review', 'arguments': {'approved': True, 'summary': 'Fine'}}), flush=True)
+print(json.dumps({'kind': 'tool', 'name': 'model_deck_review', 'arguments': {'approved': True, 'summary': 'Fine'}}), flush=True)
 sys.stdin.readline()
 print(json.dumps({'kind': 'result', 'completed': True, 'summary': 'Done'}), flush=True)
 ''', setup)
@@ -137,7 +137,7 @@ print(json.dumps({'kind': 'result', 'completed': True, 'summary': 'Done'}), flus
         with self.assertRaisesRegex(TaskError, 'unsupported event'):
             await self.run_script('print("warning from a library", flush=True)\ntime.sleep(5)\n')
         original = asyncio.timeout
-        with patch('ownlight_orchestrator.engine.asyncio.timeout', lambda _: original(.2)):
+        with patch('model_deck_orchestrator.engine.asyncio.timeout', lambda _: original(.2)):
             with self.assertRaisesRegex(TaskError, '30-minute limit'):
                 await self.run_script('time.sleep(5)\n')
 

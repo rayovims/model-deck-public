@@ -1,64 +1,41 @@
-# Upgrading to Ownlight
+# Upgrading from the Ownlight-named release
 
-Ownlight is the new name for Model Deck and its Talos deployments. This source
-release renames the product, packages, service templates, icons, generated
-client configuration and installation examples. Data is not renamed in place.
+Releases before December 2026 called this project Ownlight. Ownlight is now only
+the separate desktop app. Nothing on disk has to move: every old setting, path
+and address below still works, and the new name wins when only one is set.
 
-## Existing web deployments
+| Before | Now |
+| --- | --- |
+| `OWNLIGHT_*` settings | `MODEL_DECK_*`. If both are set they must match, or the server refuses to start. |
+| `/bridge/ownlight/*`, `/ownlight/models`, `/ownlight/cli` | `/bridge/model-deck/*`, `/model-deck/models`, `/model-deck/cli`. The old addresses stay, because released Ownlight apps use them. |
+| `python -m ownlight_server` | `python -m model_deck_server` |
+| `python -m ownlight_orchestrator` | `python -m model_deck_orchestrator` |
+| `~/.config/ownlight/server.env` | `~/.config/model-deck/server.env`, with the old path kept as a link for the Ownlight app |
+| Web client on Cloudflare Workers or OpenAI Sites | A container. See [HOSTING.md](HOSTING.md). |
 
-The web client accepts `MODEL_DECK_*` bindings as aliases for `OWNLIGHT_*`.
-Explicit Ownlight values take precedence, including an empty value. Set
-`OWNLIGHT_NAME=Ownlight` to replace a custom old deployment name.
+## Server
 
-Keep the existing database and canonical hostname. Existing session and
-signed-out cookies remain readable; the next authentication change writes an
-Ownlight cookie and expires the matching old cookie.
+1. Back up the `stateDir`, the configuration folder and `server.env`.
+2. Check that nothing is running, queued, loading or downloading ("Restarting
+   safely" in [AGENT-SETUP.md](AGENT-SETUP.md)), and tell the owner.
+3. Add `"folder": "ownlight"` to **every** entry in `machines`. It keeps the
+   helper scripts, profiles and models where they are. Without it the server
+   looks in new, empty `model-deck` folders.
+4. Pull, install `requirements.lock` again, and change the unit's `ExecStart` to
+   `python -m model_deck_server`. Keep its paths, state folder and ports.
+5. Validate the configuration with the command in section 4.3 of the guide, then
+   restart.
 
-An installation using only `MODEL_DECK_BRIDGE_URL` continues to call the old
-`/bridge/model-deck` endpoint. If you rename the URL binding before upgrading
-the server, set `OWNLIGHT_BRIDGE_PATH=/bridge/model-deck`. New installations
-use `/bridge/ownlight`. Neither route redirects a credential-bearing request.
+Never run the old and new service at once: they share the state and the ports.
 
-## Existing servers
+## Web client
 
-The Python entry point is now `python -m ownlight_server`. New service templates
-are in `server/deploy/ownlight-server.service` and `ownlight-recover.*`.
-The server accepts the old and new bridge paths with identical bearer checks;
-the unkeyed LAN gateway accepts neither. API, data and alert keys accept their
-old `MODEL_DECK_*` names while you update the environment file.
+Copy your settings into `.env` ([.env.example](.env.example)) and start the
+container. The sign-in database starts empty, so sign in again. Chats and models
+live on the server and are not affected.
 
-Before restarting anything, inspect state and wait for zero active and queued
-requests, no load, no running operation and no active download. Tell the owner
-before the restart. Follow [AGENT-SETUP.md](AGENT-SETUP.md).
+## iPhone app
 
-Preserve the configured `stateDir`, model paths, machine IDs, encryption keys,
-catalog entries and hand-written launchers. Adjust unit paths to your actual
-checkout and environment file; the new example paths are for fresh installs.
-Do not run old and new services against the same state or listening ports.
-The recovery command is now `python -m ownlight_server.recover`.
-
-## Existing orchestrators
-
-The package is `ownlight_orchestrator`, the service is `ownlight-orchestrator`,
-and the environment is `OWNLIGHT_ROOT` / `OWNLIGHT_API_KEY`. The old
-`TALOS_ROOT` / `TALOS_API_KEY` variables remain supported. Keep the same root
-and its encryption key. Old Hermes revision markers and preview manifests
-remain readable. Finish or stop active tasks before replacing the service;
-new tool names, workspace branches and containers use Ownlight.
-
-## Existing iOS installations
-
-Open `ios/Ownlight.xcodeproj` and use the `Ownlight` scheme. The display name,
-executable, widgets and icon are Ownlight. New builds default to
-`<BUNDLE_ID_PREFIX>.ownlight`.
-
-For an update to an existing installed app, preserve its Apple bundle ID:
-set `APP_BUNDLE_SUFFIX=modeldeck` in the ignored `Config/Local.xcconfig` if that
-was the old suffix, and keep the same team and prefix. This preserves the
-Keychain and saved data. The app reads the old saved server-address preference
-and writes the new `ownlight.serverURL` key after a successful connection.
-Existing server URLs continue to work as entered.
-
-Do not create a new App Store record or change an existing bundle ID merely
-to change the public app name. Configure App Store metadata separately in the
-owner's App Store Connect account.
+Set `APP_BUNDLE_SUFFIX` in `Config/Local.xcconfig` to the suffix your installed
+app already uses, and keep the same team and prefix. That updates the app in place
+and keeps its saved key.

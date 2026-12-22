@@ -130,7 +130,7 @@ void test('request log tells the story of each request in order', () => {
     'finished 145 tokens at 34.5 tok/s in 9.0 s, stop reason stop',
   );
   assert.equal(lines[8].text, 'rejected: Request rejected (HTTP 409).');
-  assert.equal(requestLog([done], (m) => m, 'Ownlight', 2).length, 2);
+  assert.equal(requestLog([done], (m) => m, 'Model Deck', 2).length, 2);
 });
 void test('request log counts every model call and names the last call rate', () => {
   const searched = trace({
@@ -143,7 +143,7 @@ void test('request log counts every model call and names the last call rate', ()
     finishReason: 'stop',
   });
   assert.equal(
-    requestLog([searched], (m) => m, 'Ownlight').at(-1)?.text,
+    requestLog([searched], (m) => m, 'Model Deck').at(-1)?.text,
     'finished 1,200 tokens in 38.2 s over 3 model calls, the last at 27.0 tok/s, stop reason stop',
   );
   const unmeasured = trace({
@@ -152,13 +152,13 @@ void test('request log counts every model call and names the last call rate', ()
     completionTokens: 12,
   });
   assert.equal(
-    requestLog([unmeasured], (m) => m, 'Ownlight').at(-1)?.text,
+    requestLog([unmeasured], (m) => m, 'Model Deck').at(-1)?.text,
     'finished 12 tokens in 4.0 s',
   );
 });
 
 void test('request sources carry the configured name and a neutral fallback', () => {
-  assert.equal(sourceLabel('ownlight', 'Bench Rig'), 'Bench Rig chat');
+  assert.equal(sourceLabel('model-deck', 'Bench Rig'), 'Bench Rig chat');
   assert.equal(sourceLabel('gateway', 'Bench Rig'), 'Gateway');
   assert.equal(sourceLabel('personal', 'Bench Rig'), 'Personal API');
   assert.equal(sourceLabel('customer', 'Bench Rig'), 'Other client');

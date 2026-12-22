@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import support
 from support import s, MODEL, API_KEY, Conflict, PARTNER, PAIR, PC
-from ownlight_server import config
+from model_deck_server import config
 
 VIDEO = bytes(range(16))
 PROJECTS = {'projects': [{'name': 'duo', 'edited': 1790210000, 'seconds': 21.6, 'shots': 3,
@@ -165,7 +165,7 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             return json.dumps({'total': 10**12, 'free': 5 * 10**11})
         async with self.client() as deck:
             with patch.object(s, 'read_machine', side_effect=reading), patch.object(self.deck, 'command', side_effect=disk):
-                response = await deck.get('/bridge/ownlight/state')
+                response = await deck.get('/bridge/model-deck/state')
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
@@ -235,9 +235,9 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_studio_links_point_at_the_bridge(self):
         async with self.client() as deck:
-            listed = (await deck.get('/bridge/ownlight/studio/projects')).json()
-            project = (await deck.get('/bridge/ownlight/studio/projects/duo')).json()
-            missing = await deck.get('/bridge/ownlight/studio/projects/gone')
+            listed = (await deck.get('/bridge/model-deck/studio/projects')).json()
+            project = (await deck.get('/bridge/model-deck/studio/projects/duo')).json()
+            missing = await deck.get('/bridge/model-deck/studio/projects/gone')
         self.assertEqual((listed['projects'][0]['thumb'], listed['projects'][0]['final']),
                          ('studio/thumb/duo/keyframes/shot01.png?w=480', 'studio/file/duo/duo_final.mp4'))
         self.assertEqual(project['keyframes'][0]['url'], 'studio/file/duo/keyframes/shot01.png')
@@ -248,26 +248,26 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         async with self.client() as deck:
             for path in ('studio/projects/bad.name', 'studio/file/duo/%2E%2E/secret.png', 'studio/file/duo/keyframes//x.png',
                          'studio/thumb/duo/keyframes/shot01.png?w=10', 'studio/job?job=../x', 'studio/job?offset=-1'):
-                response = await deck.get('/bridge/ownlight/' + path)
+                response = await deck.get('/bridge/model-deck/' + path)
                 self.assertEqual(response.status_code, 400, path)
             for body in ({'steps': ['paint']}, {'steps': []}, {'steps': ['render', 'render']}, {'steps': ['render'], 'shots': [0]},
                          {'steps': ['render'], 'shots': [True]}, {'steps': ['render'], 'force': 'yes'},
                          {'steps': ['upscale'], 'where': 'cloud'}, {'steps': ['render'], 'shell': 'rm'}, {'steps': ['remaining', 'render']}):
-                response = await deck.post('/bridge/ownlight/studio/projects/duo/run', json=body)
+                response = await deck.post('/bridge/model-deck/studio/projects/duo/run', json=body)
                 self.assertEqual(response.status_code, 400, body)
-            self.assertEqual((await deck.post('/bridge/ownlight/studio/job/stop', json={'job': '../x'})).status_code, 400)
-            self.assertEqual((await deck.get('/bridge/ownlight/studio/elsewhere')).status_code, 404)
+            self.assertEqual((await deck.post('/bridge/model-deck/studio/job/stop', json={'job': '../x'})).status_code, 400)
+            self.assertEqual((await deck.get('/bridge/model-deck/studio/elsewhere')).status_code, 404)
         self.assertEqual(self.studio['posted'], [])
         self.assertFalse([p for p in self.studio['asked'] if not p.startswith(('/api/job', '/api/machines'))])
 
     async def test_run_and_stop_reach_the_studio_and_refusals_keep_its_words(self):
         self.studio['job'] = None
         async with self.client() as deck:
-            started = await deck.post('/bridge/ownlight/studio/projects/duo/run', json={'steps': ['keyframes', 'render'], 'shots': [2, 1]})
-            refused = await deck.post('/bridge/ownlight/studio/projects/duo/run', json={'steps': ['render']})
-            stopped = await deck.post('/bridge/ownlight/studio/job/stop', json={'job': '20260923-101500'})
-            again = await deck.post('/bridge/ownlight/studio/job/stop', json={'job': '20260923-101500'})
-            polled = (await deck.get('/bridge/ownlight/studio/job?job=20260923-101500&project=duo&offset=5')).json()
+            started = await deck.post('/bridge/model-deck/studio/projects/duo/run', json={'steps': ['keyframes', 'render'], 'shots': [2, 1]})
+            refused = await deck.post('/bridge/model-deck/studio/projects/duo/run', json={'steps': ['render']})
+            stopped = await deck.post('/bridge/model-deck/studio/job/stop', json={'job': '20260923-101500'})
+            again = await deck.post('/bridge/model-deck/studio/job/stop', json={'job': '20260923-101500'})
+            polled = (await deck.get('/bridge/model-deck/studio/job?job=20260923-101500&project=duo&offset=5')).json()
         self.assertEqual((started.status_code, started.json()['job']['label']), (200, 'render shots 1,2'))
         self.assertEqual(self.studio['posted'][0], ('/api/p/duo/run', {'steps': ['keyframes', 'render'], 'shots': [1, 2], 'force': False}))
         self.assertEqual(refused.status_code, 409)
@@ -280,8 +280,8 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_machine_rows_name_their_deck_machine_and_deepseek_is_forwarded(self):
         async with self.client() as deck:
-            machines = (await deck.get('/bridge/ownlight/studio/machines')).json()
-            started = await deck.post('/bridge/ownlight/studio/deepseek/start', json={})
+            machines = (await deck.get('/bridge/model-deck/studio/machines')).json()
+            started = await deck.post('/bridge/model-deck/studio/deepseek/start', json={})
         self.assertEqual([(r['name'], r['machine']) for r in machines['rows']],
                          [('5090 GPU0', 'dual-5090'), ('5090 GPU1', 'dual-5090'), ('head Spark', 'head'), ('spark2', 'worker')])
         self.assertEqual(machines['deepseek'], DEEPSEEK)
@@ -289,11 +289,11 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_videos_stream_with_ranges_and_only_media_passes(self):
         async with self.client() as deck:
-            part = await deck.get('/bridge/ownlight/studio/file/duo/shots/shot01.mp4', headers={'Range': 'bytes=2-5'})
-            whole = await deck.get('/bridge/ownlight/studio/file/duo/shots/shot01.mp4')
-            text = await deck.get('/bridge/ownlight/studio/file/duo/project.json')
-            thumb = await deck.get('/bridge/ownlight/studio/thumb/duo/keyframes/shot01.png?w=320')
-            poster = await deck.get('/bridge/ownlight/studio/poster/duo')
+            part = await deck.get('/bridge/model-deck/studio/file/duo/shots/shot01.mp4', headers={'Range': 'bytes=2-5'})
+            whole = await deck.get('/bridge/model-deck/studio/file/duo/shots/shot01.mp4')
+            text = await deck.get('/bridge/model-deck/studio/file/duo/project.json')
+            thumb = await deck.get('/bridge/model-deck/studio/thumb/duo/keyframes/shot01.png?w=320')
+            poster = await deck.get('/bridge/model-deck/studio/poster/duo')
         self.assertEqual((part.status_code, part.content, part.headers['content-range'], part.headers['accept-ranges']),
                          (206, VIDEO[2:6], 'bytes 2-5/16', 'bytes'))
         self.assertEqual((whole.status_code, whole.content, whole.headers['content-type']), (200, VIDEO, 'video/mp4'))
@@ -311,7 +311,7 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(state['studio'])
         self.assertFalse(any('activity' in m for m in state['machines']))
         async with self.client() as deck:
-            response = await deck.get('/bridge/ownlight/studio/projects')
+            response = await deck.get('/bridge/model-deck/studio/projects')
         self.assertEqual((response.status_code, response.json()['error']['code']), (503, 'studio_not_configured'))
         self.assertEqual(self.studio['asked'], [])
 

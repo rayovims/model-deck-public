@@ -1,4 +1,4 @@
-"""Ownlight's helper on a Windows PC with NVIDIA GPUs (stdlib; runs over SSH from the head's Ownlight server).
+"""Model Deck's helper on a Windows or Linux PC with NVIDIA GPUs (stdlib; runs over SSH from the head's Model Deck server).
 
 The head's server stays the only control surface. One command per call: read
 machine facts, mirror a model's metadata, replace one llama-swap profile file,
@@ -19,8 +19,11 @@ import time
 from pathlib import Path
 
 HOME = Path.home()
-PROFILES = HOME / "ownlight" / "profiles"
-SWAP_BINARY = HOME / "llama-swap" / "llama-swap.exe"
+# The server looks for this file in ~/model-deck, or in ~/ownlight on a machine set up under the old name.
+FOLDER = "ownlight" if Path(__file__).resolve().parent.name == "ownlight" else "model-deck"
+PROFILES = HOME / FOLDER / "profiles"
+WINDOWS = sys.platform == "win32"
+SWAP_BINARY = HOME / "llama-swap" / ("llama-swap.exe" if WINDOWS else "llama-swap")
 SWAP_CONFIG = HOME / "llama-swap" / "config.yaml"
 PROFILE = re.compile(r"^deck-[a-f0-9]{16}$")
 ARTIFACT = re.compile(r"^[a-f0-9]{24}$")
@@ -31,8 +34,22 @@ HEADER_LIMIT = 64 * 1024 * 1024
 GPU_QUERY = "index,name,memory.total,memory.used,utilization.gpu,temperature.gpu,power.draw"
 
 
+def linux_memory(text):
+    """Total and available physical memory in bytes, from /proc/meminfo's kB figures."""
+    values = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(":")
+        if key in ("MemTotal", "MemAvailable"):
+            values[key] = int(rest.split()[0]) * 1024
+    if len(values) != 2:
+        raise OSError("The memory reading failed.")
+    return values["MemTotal"], values["MemAvailable"]
+
+
 def system_memory():
     """Total and available physical memory in bytes, from the kernel."""
+    if not WINDOWS:
+        return linux_memory(Path("/proc/meminfo").read_text())
     class Status(ctypes.Structure):
         _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong), ("available", ctypes.c_ulonglong),
                     ("pageTotal", ctypes.c_ulonglong), ("pageAvailable", ctypes.c_ulonglong), ("virtualTotal", ctypes.c_ulonglong),
@@ -97,8 +114,8 @@ def disk(models):
 
 def telemetry(models):
     return {**reading(system_memory(), gpus(), disk(models)),
-            'ninferAvailable': (HOME / 'ownlight' / 'ninfer-runtime.json').is_file()
-                               and (HOME / 'ownlight' / 'deck_ninfer_launcher.py').is_file()}
+            'ninferAvailable': (HOME / FOLDER / 'ninfer-runtime.json').is_file()
+                               and (HOME / FOLDER / 'deck_ninfer_launcher.py').is_file()}
 
 
 def gguf_header_length(path):
@@ -252,7 +269,7 @@ def suspend():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--models", default=str(HOME / "models" / "ownlight"))
+    parser.add_argument("--models", default=str(HOME / "models" / FOLDER))
     parser.add_argument("command", choices=("telemetry", "disk", "profile", "reload", "metadata", "sleep"))
     parser.add_argument("ident", nargs="?")
     args = parser.parse_args()
@@ -267,6 +284,13 @@ def main():
             result = {"reloaded": True}
         elif args.command == "metadata":
             result = metadata(models, args.ident or "")
+        elif args.command == "sleep" and not WINDOWS:
+            # Queuing the job fails at once when suspend is masked or not permitted; systemd starts it a moment after
+            # this answer is out.
+            if subprocess.run(["sudo", "-n", "systemctl", "suspend", "--no-block"], capture_output=True, timeout=10).returncode:
+                raise OSError("This machine refused to sleep: suspend is disabled or this account may not request it.")
+            print(json.dumps({"sleeping": True}), flush=True)
+            return 0
         elif args.command == "sleep":
             enable_shutdown_privilege()
             # The head reads this answer before the network goes down with the machine.

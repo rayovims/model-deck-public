@@ -1,6 +1,7 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  output: 'standalone',
   // The workspace is never framed, so no other page can overlay its controls.
   // vinext's '/:path*' does not match the root, so it is listed on its own.
   async headers() {

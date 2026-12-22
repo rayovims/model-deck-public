@@ -6,8 +6,8 @@ from unittest.mock import patch
 import httpx
 import test_deck as fixture
 from support import s, MODEL, Chunks, sse
-from ownlight_server.state import DeckStore, Trace
-from ownlight_server.insights import Capture, preview
+from model_deck_server.state import DeckStore, Trace
+from model_deck_server.insights import Capture, preview
 
 
 class TraceTests(unittest.TestCase):
@@ -19,9 +19,9 @@ class TraceTests(unittest.TestCase):
 
     def test_native_progress_includes_cache_and_preserves_exact_count(self):
         self.trace.begin('/v1/chat/completions', {'stream': True}, 'llama.cpp')
-        self.trace.event({'prompt_progress': {'total': 4096, 'processed': 2048, 'cache': 1536, 'time_ms': 500}})
-        self.assertEqual(self.trace.data['promptProgress']['processed'], 2048)
-        self.assertEqual(self.trace.data['promptTokens'], 4096)
+        self.trace.event({'prompt_progress': {'total': 8192, 'processed': 4096, 'cache': 1536, 'time_ms': 2500}})
+        self.assertEqual(self.trace.data['promptProgress']['processed'], 4096)
+        self.assertEqual(self.trace.data['promptTokens'], 8192)
         self.assertEqual(self.trace.data['promptTps'], 1024)
         before = self.trace.data['promptProgress']
         for p in [dict(total=0, processed=0, cache=0, time_ms=1), dict(total=10, processed=11, cache=0, time_ms=1), dict(total=10, processed=2, cache=3, time_ms=1), dict(total=10, processed=float('nan'), cache=0, time_ms=1)]:
@@ -110,24 +110,24 @@ class InsightsGuardTests(unittest.IsolatedAsyncioTestCase):
     asyncTearDown = fixture.DeckGuardTests.asyncTearDown
     finish = fixture.DeckGuardTests.finish
 
-    async def test_personal_chat_inspection_encrypted_and_owner_scoped(self):
+    async def test_chat_inspection_lives_only_in_memory_and_is_owner_scoped(self):
         chat = await self.finish(self.deck.new_chat(MODEL)['id'], {'content': 'OWNER_PROMPT_CANARY', 'max_tokens': 24})
-        ident = chat['messages'][-1]['id']; path = '/bridge/ownlight/requests/' + ident
+        ident = chat['messages'][-1]['id']; path = '/bridge/model-deck/requests/' + ident
         detail = (await self.client.get(path)).json()
-        self.assertEqual(detail['endpoint'], '/v1/chat/completions')
-        self.assertEqual(detail['httpStatus'], 200)
+        self.assertEqual((detail['endpoint'], detail['httpStatus'], detail['chatId']), ('/v1/chat/completions', 200, chat['id']))
         round = detail['details']['rounds'][0]
         self.assertEqual(round['request'], self.payloads[-1])
         self.assertEqual(round['response']['choices'][0]['message']['content'], 'OK')
-        listing = (await self.client.get('/bridge/ownlight/requests')).text
-        self.assertNotIn('OWNER_PROMPT_CANARY', listing); self.assertNotIn('sealed', listing)
-        self.assertNotIn('OWNER_PROMPT_CANARY', json.dumps(self.deck.db.get('requests', ident)))
-        self.assertNotIn('OWNER_PROMPT_CANARY', json.dumps(self.deck.db.get('request_details', ident)))
+        listing = (await self.client.get('/bridge/model-deck/requests')).json()
+        self.assertEqual([r['id'] for r in listing['requests']], [ident]); self.assertNotIn('OWNER_PROMPT_CANARY', json.dumps(listing))
+        later = (await self.client.get('/bridge/model-deck/requests', params={'since': listing['serverTime']})).json()
+        self.assertEqual(later['requests'], [])
+        self.assertIsNone(self.deck.db.get('requests', ident)); self.assertFalse(self.deck.db.all('request_details'))
         self.assertEqual((await self.client.get(path, headers={'Authorization': 'Bearer other-' + 'x' * 40})).status_code, 401)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:
             self.assertEqual((await lan.get(path)).status_code, 404)
         await self.deck.close(); s.RT.deck = None; self.deck = s.deck_runtime()
-        self.assertEqual((await self.client.get(path)).json()['details'], detail['details'])
+        self.assertEqual((await self.client.get(path)).status_code, 404)
 
     async def test_nonstream_lan_body_status_and_response_preserved(self):
         payload = {'model': MODEL, 'messages': [{'role': 'user', 'content': 'LAN_CANARY'}], 'stream': False}
@@ -151,13 +151,13 @@ class InsightsGuardTests(unittest.IsolatedAsyncioTestCase):
         self.deck.trace_start(ident, MODEL, 'personal', False)
         t = self.deck.traces[ident]
         t.begin('/v1/chat/completions', {'stream': True, 'messages': ['SECRET']}, 'vllm')
-        await self.client.delete('/bridge/ownlight/requests')
+        await self.client.delete('/bridge/model-deck/requests')
         t.event({'choices': [{'delta': {'content': 'late secret'}}]}); t.finish('completed')
         self.assertIsNone(t.capture); self.assertIsNone(self.deck.db.get('requests', ident))
-        self.assertEqual((await self.client.get('/bridge/ownlight/requests/' + ident)).status_code, 404)
+        self.assertEqual((await self.client.get('/bridge/model-deck/requests/' + ident)).status_code, 404)
 
     async def test_observation_failure_never_changes_inference(self):
-        with patch('ownlight_server.state.Trace.begin', side_effect=RuntimeError('observer unavailable')):
+        with patch('model_deck_server.state.Trace.begin', side_effect=RuntimeError('observer unavailable')):
             chat = await self.finish(self.deck.new_chat(MODEL)['id'], {'content': 'Diagnostic'})
         self.assertEqual(chat['messages'][-1]['content'], 'OK')
         self.assertFalse(s.RT.requests)
@@ -169,6 +169,6 @@ class InsightsGuardTests(unittest.IsolatedAsyncioTestCase):
             return await original.handle_async_request(req)
         with patch.object(s.RT.http, '_transport', httpx.MockTransport(handler)):
             chat = await self.finish(self.deck.new_chat(MODEL)['id'], {'content': 'Diagnostic'})
-        row = self.deck.db.get('requests', chat['messages'][-1]['id'])
+        row = self.deck.traces[chat['messages'][-1]['id']].data
         self.assertEqual(row['httpStatus'], 400); self.assertEqual(row['status'], 'failed')
         self.assertFalse(s.RT.requests)

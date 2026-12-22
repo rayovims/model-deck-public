@@ -7,15 +7,18 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 import support
-from ownlight_server import ninfer as deck_ninfer
+from model_deck_server import ninfer as deck_ninfer
 import deck_ninfer_launcher
 import test_mac as fixture
 from support import s, Conflict
-from ownlight_server.fleet import parse
+from model_deck_server.fleet import parse
 
 PC = {'id': 'test-pc', 'name': 'Test GPU PC', 'label': 'Test PC', 'kind': 'windows-pc', 'role': 'standalone',
       'ssh': 'owner@pc', 'swapUrl': 'http://pc:9293', 'python': 'C:/Python/python.exe', 'home': 'C:/Users/owner', 'models': 'D:/models'}
-FLEET = parse({'machines': fixture.SPARKS + [PC], 'groups': fixture.PAIR}, '/home/owner')
+LINUX = {'id': 'test-linux', 'name': 'Test Linux GPU PC', 'label': 'Test Linux', 'kind': 'linux-pc', 'role': 'standalone',
+         'ssh': 'owner@linux', 'swapUrl': 'http://linux:9293', 'python': '/usr/bin/python3', 'home': '/home/owner',
+         'models': '/home/owner/model-deck/models'}
+FLEET = parse({'machines': fixture.SPARKS + [PC, LINUX], 'groups': fixture.PAIR}, '/home/owner')
 SHA = '74d2c57145e6ff11d1d2faa79594477f9bc903a611af1fb20218189fbbb77d82'
 
 
@@ -30,7 +33,7 @@ class LauncherTests(unittest.TestCase):
             model = root / ('c' * 24) / 'model.ninfer'
             model.parent.mkdir()
             model.touch()
-            (model.parent / '.ownlight.json').write_text('{}')
+            (model.parent / '.model-deck.json').write_text('{}')
             ident = 'deck-' + 'd' * 16
             settings = {'device': 1, 'kvCapacity': 'auto', 'kvDtype': 'fp8', 'prefillChunk': 1024,
                         'hostKvMiB': 8192, 'deviceStateSlots': 1, 'hostStateSlots': 8, 'speculation': 'none',
@@ -87,6 +90,29 @@ class NInferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload['context'], 262144)
         other = self.profile(ninfer={'device': 0})
         self.assertNotEqual(other['id'], row['id'])
+
+    async def test_a_linux_pc_runs_the_launcher_natively_from_its_own_copy(self):
+        artifact = self.artifact()
+        artifact['destinations'] = ['test-pc', 'test-linux']
+        self.deck.db.put('artifacts', artifact['id'], artifact)
+        with patch.object(s, 'FLEET', FLEET):
+            row = self.deck.profile_spec({'artifactId': artifact['id'], 'engine': 'ninfer', 'context': 131072, 'parallel': 2,
+                                          'machine': 'test-linux'})
+            entry = self.deck.config_entry(row)['models'][row['id']]
+            self.assertEqual(s.helper_argv('test-linux', 'telemetry')[-5:],
+                             ['/usr/bin/python3', '/home/owner/model-deck/deck_pc.py', '--models', '/home/owner/model-deck/models', 'telemetry'])
+            self.assertEqual(self.deck.transfer_command('test-linux')[-4:],
+                             ['/usr/bin/python3', '/home/owner/model-deck/deck_transfer.py', '--root', '/home/owner/model-deck/models'])
+            windows = self.deck.profile_spec({'artifactId': artifact['id'], 'engine': 'ninfer', 'context': 131072, 'parallel': 2})
+            with self.assertRaisesRegex(Conflict, 'Windows or Linux PC'):
+                self.deck.profile_spec({'artifactId': artifact['id'], 'engine': 'ninfer', 'context': 131072, 'machine': 'head'})
+        self.assertEqual((row['machine'], windows['machine']), ('test-linux', 'test-pc'))
+        self.assertNotEqual(row['id'], windows['id'])
+        self.assertEqual(entry['cmd'].split()[:4], ['/usr/bin/python3', '/home/owner/model-deck/deck_ninfer_launcher.py', 'start', row['id']])
+        self.assertEqual(entry['cmdStop'], '/usr/bin/python3 /home/owner/model-deck/deck_ninfer_launcher.py stop ' + row['id'])
+        payload = json.loads(base64.urlsafe_b64decode(entry['cmd'].split()[-1]))
+        self.assertEqual(payload['path'], '/home/owner/model-deck/models/' + artifact['id'] + '/qwen3_8_27b_nvfp4.ninfer')
+        self.assertEqual(self.deck.machine_state(FLEET.by_id['test-linux'], {'ninferAvailable': True}, [])['engines'], ['llama.cpp', 'ninfer'])
 
     async def test_capabilities_and_wire_translation(self):
         row = self.profile()

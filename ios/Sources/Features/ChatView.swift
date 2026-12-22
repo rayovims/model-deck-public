@@ -1570,7 +1570,7 @@ private struct ChatSettingsView: View {
                 .listRowBackground(DeckTheme.surface)
                 if store.selectedModel?.capabilities?.tools == true {
                     Section {
-                        Toggle("Web tools", isOn: $web)
+                        Toggle("Web tools", isOn: $web).toggleStyle(DeckToggleStyle())
                     } footer: {
                         Text("Allow this conversation to read web pages\(store.state?.hasBraveKey == true ? " and search the web" : "") through \(store.fleet.label("head")).")
                             .font(.deck(.footnote)).foregroundStyle(DeckTheme.faint)

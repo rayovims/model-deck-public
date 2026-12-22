@@ -1,22 +1,22 @@
-/*! Ownlight: neutral black and white, signal blue, full-width desktop workspaces. */
+/*! Model Deck: slate neutrals and an off-white signal. The logo's coral is never used on a control, where it would read as an error. */
 
 :root {
   color-scheme: dark;
 
-  /* Shared Ownlight palette; native equivalents live in DeckTheme. */
-  --canvas: #0a0a0a;
-  --panel: #171717;
-  --raised: #252525;
-  --hole: #000000;
-  --hairline: #343434;
-  --tick: #707070;
-  --text: #f5f5f5;
-  --text-2: #d4d4d4;
-  --text-muted: #a3a3a3;
-  --text-faint: #858585;
-  --signal: #78a9ff;
-  --signal-edge: #5689df;
-  --on-signal: #000000;
+  /* Shared Model Deck palette; native equivalents live in DeckTheme. */
+  --canvas: #0e1114;
+  --panel: #14171b;
+  --raised: #20252b;
+  --hole: #0a0c0e;
+  --hairline: #2e353c;
+  --tick: #6b747d;
+  --text: #f2f4f5;
+  --text-2: #cfd4d9;
+  --text-muted: #a1a9b1;
+  --text-faint: #858e97;
+  --signal: #f2f4f5;
+  --signal-edge: #cfd4d9;
+  --on-signal: #14171b;
   --ready: #a9ceb4;
   --warn: #dfc17a;
   --error: #f39898;

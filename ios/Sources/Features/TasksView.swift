@@ -1,13 +1,12 @@
 import SwiftUI
 
-/// Mirrors the web client's Tasks page (ownlight/components/tasks.tsx): the
+/// Mirrors the web client's Tasks page (model-deck/components/tasks.tsx): the
 /// assistant conversations and coding tasks the orchestration service on Spark 1
 /// runs, the projects they belong to, and the forms that start or connect them.
 /// A row opens the task's detail; the sheets start a task or add a project.
 struct TasksView: View {
     @Environment(DeckStore.self) private var store
-    /// The ids of the pushed task details.
-    @State private var path: [String] = []
+    @Environment(\.deckPane) private var pane
     @State private var composing = false
     @State private var addingProject = false
     /// The project the new-task form starts from: the last one chosen or created here.
@@ -33,10 +32,10 @@ struct TasksView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: store.path(\.task, in: pane)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) { content }
-                    .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 40)
+                    .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 40)
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
             }
@@ -52,9 +51,7 @@ struct TasksView: View {
                         .accessibilityIdentifier("add-project")
                 }
             }
-            .navigationDestination(for: String.self) { id in
-                TaskDetailView(taskID: id) { retried in path.append(retried) }
-            }
+            .navigationDestination(for: String.self) { TaskDestination(id: $0) }
             .sheet(isPresented: $composing, onDismiss: openStarted) {
                 NewTaskSheet(projectID: $chosenProjectID, started: $started)
             }
@@ -73,7 +70,7 @@ struct TasksView: View {
     private func openStarted() {
         guard let id = started else { return }
         started = nil
-        path.append(id)
+        store.open.task.append(id)
     }
 
     @ViewBuilder private var content: some View {
@@ -139,11 +136,12 @@ struct TasksView: View {
                 ForEach(Array(tasks.enumerated()), id: \.element.id) { offset, task in
                     // A finished conversation is ready for its next message, not for review.
                     let status = task.isAssistant && task.status == "completed" ? "ready" : task.status
-                    NavigationLink(value: task.id) {
+                    Button { store.open.task = [task.id] } label: {
                         DeckRow(task.title, detail: TaskWords.status(status), mark: TaskWords.mark(status),
                                 divider: offset < tasks.count - 1)
                     }
                     .buttonStyle(.deckPressedRow)
+                    .openedRow(pane == .list && store.shownTask == task.id)
                     .accessibilityIdentifier("task-row-\(task.id)")
                 }
             }
@@ -186,7 +184,7 @@ struct TasksView: View {
         openedArguments = true
         let arguments = ProcessInfo.processInfo.arguments
         if let position = arguments.firstIndex(of: "--task"), position + 1 < arguments.count {
-            path = [arguments[position + 1]]
+            store.open.task = [arguments[position + 1]]
         } else if let position = arguments.firstIndex(of: "--new-task") {
             if position + 1 < arguments.count, !arguments[position + 1].hasPrefix("--") { chosenProjectID = arguments[position + 1] }
             composing = true
@@ -194,6 +192,14 @@ struct TasksView: View {
             addingProject = true
         }
         #endif
+    }
+}
+
+struct TaskDestination: View {
+    @Environment(DeckStore.self) private var store
+    let id: String
+    var body: some View {
+        TaskDetailView(taskID: id) { retried in store.open.task.append(retried) }
     }
 }
 
@@ -348,7 +354,7 @@ private struct NewTaskSheet: View {
                     Toggle(isOn: $wakeSleeping) {
                         Text("Wake sleeping computers if needed").font(.deck(.body)).foregroundStyle(DeckTheme.text)
                     }
-                    .tint(DeckTheme.accent)
+                    .toggleStyle(DeckToggleStyle())
                     .accessibilityIdentifier("wake-sleeping")
                 } footer: {
                     TaskFooter(TaskWake.helper(sleeping: sleeping))

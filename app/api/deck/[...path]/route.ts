@@ -1,8 +1,7 @@
-import { ownlightEnvironment, bridgePrefix } from '@/lib/environment';
 import { imageMediaPath } from '@/lib/image-generation';
 import { memoryChoice } from '@/lib/memory-choice';
-import { env } from 'cloudflare:workers';
-import { getChatGPTUser } from '@/app/chatgpt-auth';
+import { voiceMediaPath } from '@/lib/voice';
+import { signedInEmail } from '@/app/owner';
 import { appName, appOrigin } from '@/lib/auth-runtime';
 import {
   authorize,
@@ -12,13 +11,8 @@ import {
   studioMediaPath,
   upstreamError,
 } from '@/lib/proxy-policy';
+import { setting } from '@/lib/settings';
 
-const setting = (key: string) => {
-  const value = ownlightEnvironment(env as unknown as Record<string, unknown>)[
-    key
-  ];
-  return typeof value === 'string' ? value : '';
-};
 function json(value: unknown, status = 200) {
   return Response.json(value, {
     status,
@@ -44,7 +38,7 @@ async function media(
   url: URL,
   headers: Record<string, string>,
   closed: AbortSignal,
-  generatedImage = false,
+  source: 'studio' | 'image' | 'voice',
 ) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 35000);
@@ -61,11 +55,24 @@ async function media(
   const type = response.headers.get('content-type') || '';
   if (
     ![200, 206, 416].includes(response.status) ||
-    (response.status !== 416 && !/^(image|video|audio)\//.test(type))
+    (response.status !== 416 && !/^(image\/(?!svg)|video\/|audio\/)/.test(type))
   ) {
+    if (source === 'voice') {
+      // Voice explains its own refusals, such as a line without a take.
+      const message = await response
+        .json()
+        .then((v) => (v as { error?: { message?: unknown } })?.error?.message)
+        .catch(() => undefined);
+      throw new PolicyError(
+        typeof message === 'string' && message
+          ? message
+          : 'Voice could not send that audio. Refresh Voice and try again.',
+        [404, 409].includes(response.status) ? response.status : 503,
+      );
+    }
     await response.body?.cancel();
     throw new PolicyError(
-      generatedImage
+      source === 'image'
         ? 'ComfyUI could not send that media. Check the instance and its output files, then refresh Create.'
         : response.status === 404
           ? 'That studio file is not there any more. Reload the project.'
@@ -93,28 +100,23 @@ async function handle(
   try {
     const path = (await context.params).path.join('/');
     authorize(
-      await getChatGPTUser(),
-      setting('OWNLIGHT_OWNER_EMAIL'),
+      await signedInEmail(),
+      setting('MODEL_DECK_OWNER_EMAIL'),
       request,
-      appOrigin(request),
+      appOrigin(request.headers),
       appName(),
     );
     if (!permittedPath(request.method, path))
       throw new PolicyError('Operation not found.', 404);
-    const base = setting('OWNLIGHT_BRIDGE_URL'),
-      key = setting('OWNLIGHT_BRIDGE_KEY');
+    const base = setting('MODEL_DECK_BRIDGE_URL'),
+      key = setting('MODEL_DECK_BRIDGE_KEY');
     if (!base || !key)
       throw new PolicyError(
         `Your machines are not connected to ${appName()} yet.`,
         503,
       );
     const query = new URL(request.url).searchParams;
-    const url = new URL(
-      base.replace(/\/$/, '') +
-        bridgePrefix(env as unknown as Record<string, unknown>) +
-        '/' +
-        path,
-    );
+    const url = new URL(base.replace(/\/$/, '') + '/bridge/model-deck/' + path);
     for (const name of [
       'q',
       'format',
@@ -132,7 +134,7 @@ async function handle(
     }
     const headers: Record<string, string> = {
       Authorization: 'Bearer ' + key,
-      'User-Agent': 'Ownlight/1.0',
+      'User-Agent': 'ModelDeck/1.0',
       ...(setting('CF_ACCESS_CLIENT_ID') && setting('CF_ACCESS_CLIENT_SECRET')
         ? {
             'CF-Access-Client-Id': setting('CF_ACCESS_CLIENT_ID'),
@@ -142,7 +144,8 @@ async function handle(
     };
     if (
       studioMediaPath(request.method, path) ||
-      imageMediaPath(request.method, path)
+      imageMediaPath(request.method, path) ||
+      voiceMediaPath(request.method, path)
     ) {
       const range = request.headers.get('range');
       return await media(
@@ -151,7 +154,11 @@ async function handle(
           ? { ...headers, Range: range }
           : headers,
         request.signal,
-        imageMediaPath(request.method, path),
+        imageMediaPath(request.method, path)
+          ? 'image'
+          : voiceMediaPath(request.method, path)
+            ? 'voice'
+            : 'studio',
       );
     }
     const body = ['POST', 'PUT'].includes(request.method)

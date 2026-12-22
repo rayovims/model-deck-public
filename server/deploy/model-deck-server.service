@@ -1,0 +1,18 @@
+[Unit]
+Description=Model Deck server: owner API and LAN gateway
+After=network-online.target llama-swap.service ollama.service
+Wants=llama-swap.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/src/model-deck/server
+EnvironmentFile=%h/.config/model-deck/server.env
+Environment=MODEL_DECK_CONFIG=%h/.config/model-deck/config.json
+ExecStart=%h/src/model-deck/server/.venv/bin/python -m model_deck_server
+Restart=always
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

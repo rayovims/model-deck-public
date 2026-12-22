@@ -1,4 +1,5 @@
 import { imagePath } from './image-generation';
+import { voicePath } from './voice';
 export class PolicyError extends Error {
   constructor(
     message: string,
@@ -19,6 +20,7 @@ export function studioMediaPath(method: string, path: string) {
 }
 export function permittedPath(method: string, path: string) {
   if (imagePath(method, path)) return true;
+  if (voicePath(method, path)) return true;
   if (studioMediaPath(method, path)) return true;
   if (
     method === 'GET' &&
@@ -45,7 +47,7 @@ export function permittedPath(method: string, path: string) {
   )
     return true;
   if (method === 'GET')
-    return /^(sessions|state|storage|hub\/search|hub\/repository|requests|requests\/[a-f0-9]{24}|chats|chats\/[a-f0-9]{24})$/.test(
+    return /^(sessions|state|usage|storage|hub\/search|hub\/repository|requests|requests\/[a-f0-9]{24}|chats|chats\/[a-f0-9]{24})$/.test(
       path,
     );
   if (method === 'POST')
@@ -58,23 +60,23 @@ export function permittedPath(method: string, path: string) {
     );
   return (
     method === 'PUT' &&
-    /^(settings\/(huggingface|brave)|models\/settings|chats\/[a-f0-9]{24}\/settings)$/.test(
+    /^(settings\/(huggingface|brave)|usage\/settings|models\/settings|chats\/[a-f0-9]{24}\/settings)$/.test(
       path,
     )
   );
 }
 export function authorize(
-  user: { email: string } | null,
+  email: string | null,
   owner: string,
   request: Request,
   siteOrigin: string,
   name: string,
 ) {
-  if (!user)
+  if (!email)
     throw new PolicyError(`Sign in to your private ${name} workspace.`, 401);
   if (
     !owner.trim() ||
-    user.email.trim().toLowerCase() !== owner.trim().toLowerCase()
+    email.trim().toLowerCase() !== owner.trim().toLowerCase()
   )
     throw new PolicyError(
       'This workspace is available only to its owner.',
@@ -102,7 +104,7 @@ export function upstreamError(
   if (status === 401 || status === 403)
     return {
       status: 502,
-      message: `The server rejected ${name}’s bridge credential. Set OWNLIGHT_BRIDGE_KEY to the server’s OWNLIGHT_API_KEY.`,
+      message: `The server rejected ${name}’s bridge credential. Set MODEL_DECK_BRIDGE_KEY to the server’s MODEL_DECK_API_KEY.`,
     };
   return {
     status,

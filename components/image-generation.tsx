@@ -43,6 +43,7 @@ export function ImageGeneration({
   const mounted = useRef(true);
   const reading = useRef(false);
   const known = fleet(state);
+  const failedRead = useRef(false);
   const refresh = useCallback(async () => {
     if (reading.current) return;
     reading.current = true;
@@ -50,10 +51,15 @@ export function ImageGeneration({
       const answer = await deckApi<ImageIndex>('images');
       if (mounted.current) {
         setIndex(answer);
-        setError('');
+        // Only a failed refresh is cleared here; a failed Generate stays.
+        if (failedRead.current) setError('');
+        failedRead.current = false;
       }
     } catch (e) {
-      if (mounted.current) setError((e as Error).message);
+      if (mounted.current) {
+        failedRead.current = true;
+        setError((e as Error).message);
+      }
     } finally {
       reading.current = false;
     }
