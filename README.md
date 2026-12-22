@@ -171,10 +171,36 @@ flight, then prompt speed, first-token time, busy and queued sequences, the
 runtime’s KV cache use and each machine’s memory, GPU load, temperature and
 power, with the requests in flight and a request log beneath. Beside it the
 followed request shows its stage, figures and the effective request and reply
-as they stream. For streamed LAN llama.cpp requests the server adds
-`return_progress` and `timings_per_token`, and for vLLM continuous usage
-statistics, then removes the progress-only events from what the client
-receives, so OpenCode traffic is measured without changing its wire format.
+as they stream. The server asks every runtime for prompt progress on streamed
+LAN requests, plus `timings_per_token` from llama.cpp and NInfer and continuous
+usage statistics from vLLM, then removes the progress-only events from what
+the client receives, so OpenCode traffic is measured without changing its wire
+format.
+
+### Prefill progress for every model
+
+Ownlight shows how much of a long prompt a model has read, and how fast. It can
+only do that when the model's runtime reports progress while it reads, so check
+this each time you add a model or change its runtime:
+
+1. Choose a runtime that supports `return_progress` on
+   `/v1/chat/completions`. llama.cpp and NInfer do, as does oMLX from 0.8.4.
+2. Load the model, then run this on the head from the `server` folder:
+
+   ```sh
+   .venv/bin/python -m model_deck_server.check_progress --gateway http://192.0.2.10:9292
+   ```
+
+   It sends each loaded model one long made-up prompt and prints `ok` when
+   readings arrive partway through it. It never loads or unloads a model.
+3. On `FAIL`, update the runtime or fix its launcher before you keep the model.
+   A runtime has to send a `prompt_progress` object with whole-number `total`,
+   `cache` and `processed` counts and a `time_ms` figure, before the first word
+   of the reply. `processed` includes the cached part.
+
+There is nothing to switch on per model. Stock vLLM sends no progress of its
+own, so Model Deck estimates it from vLLM's counters for the web client when one
+request is running. SGLang reports neither, so Ownlight shows elapsed time.
 
 Requests belong to durable sessions: Start new session begins counting from
 zero, and the Requests heading summarises the chosen session. Request payload

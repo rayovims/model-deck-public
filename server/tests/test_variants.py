@@ -16,7 +16,7 @@ class VariantSettingsTests(unittest.TestCase):
         self.deck.s = SimpleNamespace(PROFILES={
             self.original: {'context': 1000000},
             self.variant: {'context': 1000000, 'sourceModel': self.original},
-        }, CATALOG=support.config.load_catalog(self.catalog())[1], STREAM_PROGRESS_MODELS=frozenset())
+        }, CATALOG=support.config.load_catalog(self.catalog())[1])
 
     def catalog(self):
         path = support.Path(support.tempfile.mkdtemp()) / 'catalog.json'
@@ -33,7 +33,7 @@ class VariantSettingsTests(unittest.TestCase):
         self.assertFalse(caps['parallelEditable'])
         self.assertEqual(self.deck.engine(self.variant), 'vllm')
         payload, _ = self.deck.live_fields(self.variant, {'stream': True})
-        self.assertTrue(payload['stream_options']['continuous_usage_stats'])
+        self.assertTrue(payload['stream_options']['continuous_usage_stats'] and payload['return_progress'])
 
     def test_thinking_setting_uses_the_deepseek_template_key(self):
         self.assertEqual(self.deck.reasoning_payload(self.variant,

@@ -998,6 +998,16 @@ curl -sS http://192.0.2.10:9292/v1/chat/completions -H 'Content-Type: applicatio
 
 Expected: a chat completion, and the request appears in Developer.
 
+Then check that the loaded models report prefill progress, which Ownlight needs
+for its prompt percentage and speed. Repeat this for every model you add:
+
+```sh
+cd ~/src/model-deck/server && .venv/bin/python -m model_deck_server.check_progress --gateway http://192.0.2.10:9292
+```
+
+Expected: `ok` for each model. The README explains a `FAIL` under
+[Prefill progress for every model](README.md#prefill-progress-for-every-model).
+
 Power control, only with the owner’s go-ahead and the PC idle:
 
 ```sh

@@ -1,9 +1,11 @@
 import asyncio
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from support import s
 from model_deck_server.state import DeckStore, Trace
+from model_deck_server.check_progress import cursors, midway
 from model_deck_server.prefill import CacheScale, PrefillProgress, StreamMeasurements, counters
 
 
@@ -21,6 +23,16 @@ class TranslatedMeasurements(unittest.TestCase):
         self.assertIsNone(meter.observe({'choices': [{'delta': {'reasoning_content': 'next'}}]}))
         self.assertIsNone(observe(processed=8192))
         self.assertIsNotNone(StreamMeasurements().observe({'prompt_progress': dict(total=8, cache=0, processed=3)}))
+
+
+class CheckProgressTests(unittest.TestCase):
+    def test_only_a_reading_partway_through_the_prompt_passes(self):
+        def stream(*processed):
+            return [b'event: ping\n', *(b'data: ' + json.dumps({'type': 'ping', 'prompt_progress': {
+                'total': 8000, 'cache': 1000, 'processed': n}}).encode() + b'\n' for n in processed)]
+        self.assertTrue(midway(cursors(stream(1000, 4000, 8000))[0]))
+        self.assertFalse(midway(cursors(stream(1000, 8000))[0]))
+        self.assertEqual(cursors([b'data: {"type":"error","error":{"message":"The model stopped."}}\n']), ([], 'The model stopped.'))
 
 
 def metrics(queries, hits, usage, running=1, waiting=0):
@@ -169,6 +181,16 @@ class PrefillProgressTests(unittest.TestCase):
                                    lambda: True, CacheScale(), interval=0)
         asyncio.run(progress.run())
         self.assertIsNone(self.trace.data['promptProgress'])
+
+    def test_a_runtime_that_streams_progress_replaces_the_estimate(self):
+        self.trace.measured_prefill(9000, 5000, 0, 100)
+        reading = {'total': 8000, 'processed': 2000, 'cache': 0, 'time_ms': 80}
+        self.trace.event({'prompt_progress': reading})
+        self.trace.measured_prefill(9000, 6000, 0, 120)
+        self.trace.prefill_size(9000, 0)
+        self.trace.prefill_shared()
+        self.assertEqual((self.trace.data['promptProgress'], self.trace.data['promptProgressSource']), (reading, 'stream'))
+        self.assertEqual(self.trace.data['promptTokens'], 8000)
 
     def test_generation_never_overwrites_a_finished_prompt(self):
         self.run_samples([metrics(0, 0, 0.0, running=0), metrics(4096, 0, 0.01)])

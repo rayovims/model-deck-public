@@ -422,13 +422,18 @@ class Trace:
                 self.data['processingStartedAt'] = time.time()
             self.save()
 
+    def estimating(self):
+        """Whether counter readings still apply: the prompt is unfinished and its runtime reports no progress itself."""
+        return not (self.terminal or self.round_first is not None or self.data['promptProgressSource'] == 'stream'
+                    or self.data['status'] not in ('loading', 'processing'))
+
     def measured_prefill(self, total, processed, cache, time_ms):
         """Prompt progress the server measured from the runtime's scheduler counters.
 
         vLLM sends no progress events, so this never reaches the capture: the
         request inspector keeps showing only what the runtime actually sent.
         """
-        if self.terminal or self.round_first is not None or self.data['status'] not in ('loading', 'processing'):
+        if not self.estimating():
             return
         self.data['promptProgress'] = {'total': total, 'processed': processed, 'cache': cache, 'time_ms': time_ms}
         self.data['promptProgressSource'] = 'counters'
@@ -439,7 +444,7 @@ class Trace:
 
     def prefill_size(self, total, cache):
         """The prompt's measured size, before this model's cache gauge has a scale."""
-        if self.terminal or self.round_first is not None or self.data['status'] not in ('loading', 'processing'):
+        if not self.estimating():
             return
         self.data['promptTokens'] = total
         self.data['cacheTokens'] = cache
@@ -455,7 +460,7 @@ class Trace:
         self.prefill_unavailable('unmeasured')
 
     def prefill_unavailable(self, reason):
-        if self.terminal or self.round_first is not None or self.data['status'] not in ('loading', 'processing'):
+        if not self.estimating():
             return
         if self.data['promptProgress'] is None:
             self.data['promptProgressSource'] = reason
@@ -511,7 +516,7 @@ class Trace:
         progress = value.get("prompt_progress")
         if isinstance(progress, dict) and all(number(progress.get(k)) for k in ("total", "processed", "cache", "time_ms")):
             total, processed, cache = (progress[k] for k in ("total", "processed", "cache"))
-            previous = self.data["promptProgress"]
+            previous = self.data["promptProgress"] if self.data['promptProgressSource'] == 'stream' else None
             if (self.round_first is None and total > 0 and cache <= processed <= total
                     and all(int(n) == n for n in (total, processed, cache))
                     and (previous is None or previous["total"] == total and previous["processed"] <= processed)):

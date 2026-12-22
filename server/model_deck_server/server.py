@@ -54,7 +54,6 @@ log = logging.getLogger('model-deck')  # Tracebacks and operations only; never p
 # Set by configure() from the configuration file and the environment.
 SETTINGS = FLEET = DB = STUDIO = None
 PROFILES, CATALOG = {}, {}
-STREAM_PROGRESS_MODELS = frozenset()
 LLAMA = OLLAMA = ''
 API_KEY = DATA_KEY = ALERT_TOKEN = ''
 LOAD_TIMEOUT = REQUEST_SECONDS = MEMORY_SETTLE_SECONDS = BOOT_UNLOAD_ATTEMPTS = 0
@@ -64,7 +63,6 @@ BOOT_UNLOAD_DELAY = IDLE_MIN_AVAILABLE_GIB = 0.0
 def configure(loaded, environ):
     """Point the server at one loaded configuration and the secrets in environ."""
     global SETTINGS, FLEET, DB, STUDIO, PROFILES, CATALOG, LLAMA, OLLAMA, API_KEY, DATA_KEY, ALERT_TOKEN
-    global STREAM_PROGRESS_MODELS
     global LOAD_TIMEOUT, REQUEST_SECONDS, MEMORY_SETTLE_SECONDS, BOOT_UNLOAD_ATTEMPTS, BOOT_UNLOAD_DELAY, IDLE_MIN_AVAILABLE_GIB
     SETTINGS, FLEET, PROFILES, CATALOG = loaded.settings, loaded.fleet, loaded.profiles, loaded.catalog
     STUDIO = loaded.studio
@@ -75,10 +73,6 @@ def configure(loaded, environ):
     API_KEY = names.setting('API_KEY', environ)
     DATA_KEY = names.setting('DATA_KEY', environ)
     ALERT_TOKEN = names.setting('ALERT_TOKEN', environ)
-    # Hand-installed engines can share a launch profile but implement a
-    # different streaming protocol. Only opt in verified model ids.
-    STREAM_PROGRESS_MODELS = frozenset(name.strip() for name in
-        names.setting('STREAM_PROGRESS_MODELS', environ).split(',') if name.strip())
     limits = SETTINGS['limits']
     LOAD_TIMEOUT, REQUEST_SECONDS = limits['loadTimeoutSeconds'], limits['requestSeconds']
     MEMORY_SETTLE_SECONDS = limits['memorySettleSeconds']

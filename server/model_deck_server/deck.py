@@ -568,13 +568,13 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         return response.text
 
     def watch_prefill(self, ident):
-        """Measure a vLLM request's prompt processing; llama.cpp streams its own progress."""
+        """Measure a vLLM request's prompt processing, unless its runtime streams its own progress."""
         trace = self.traces.get(ident)
         if not trace or ident in self.prefill_tasks:
             return
         model = trace.data["model"]
         row = self.db.get("profiles", model)
-        if model in self.s.STREAM_PROGRESS_MODELS or not row or row.get("engine") != "vllm":
+        if not row or row.get("engine") != "vllm":
             return
         alone = lambda: not any(key != ident and entry.get("model") == model and not entry.get("queued")
                                 for key, entry in self.s.RT.requests.items())

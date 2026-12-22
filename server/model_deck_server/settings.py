@@ -116,26 +116,17 @@ class ModelSettings:
         a client that asked for them itself keeps its own fields."""
         if not isinstance(data, dict) or not data.get('stream'): return data, ()
         engine = self.engine(model)
-        if model in self.s.STREAM_PROGRESS_MODELS and engine not in ('llama.cpp', 'ninfer'):
-            # Basalt and compatible TensorFold builds implement return_progress,
-            # independently of their launcher and without llama.cpp's other flags.
-            options = data.get('stream_options')
-            options = options if isinstance(options, dict) else {}
-            added = () if data.get('return_progress') else ('return_progress',)
-            return {**data, 'return_progress': True,
-                    'stream_options': {**options, 'include_usage': True}}, added
+        if engine not in ('llama.cpp', 'ninfer', 'vllm', 'mlx', 'tensorfold'): return data, ()
+        # Every runtime is asked for prompt progress. One without it ignores the field, so a new
+        # runtime that reports progress is measured without being listed anywhere.
         if engine in ('llama.cpp', 'ninfer'):
-            added = tuple(k for k in ('return_progress', 'timings_per_token') if not data.get(k))
-            return {**data, **{k: True for k in added}}, added
-        if engine == 'vllm':
-            options = data.get('stream_options') if isinstance(data.get('stream_options'), dict) else {}
-            if options.get('continuous_usage_stats'): return data, ()
-            return {**data, 'stream_options': {**options, 'include_usage': True, 'continuous_usage_stats': True}}, ('continuous_usage_stats',)
-        if engine == 'mlx':
-            options = data.get('stream_options') if isinstance(data.get('stream_options'), dict) else {}
-            if options.get('include_usage'): return data, ()
-            return {**data, 'stream_options': {**options, 'include_usage': True}}, ('include_usage',)
-        return data, ()
+            wanted = {'return_progress': True, 'timings_per_token': True}
+            return {**data, **wanted}, tuple(k for k in wanted if not data.get(k))
+        options = data.get('stream_options') if isinstance(data.get('stream_options'), dict) else {}
+        usage = 'continuous_usage_stats' if engine == 'vllm' else 'include_usage'
+        added = () if data.get('return_progress') else ('return_progress',)
+        if not options.get(usage): added += (usage,)
+        return {**data, 'return_progress': True, 'stream_options': {**options, 'include_usage': True, usage: True}}, added
 
     def personal_defaults(self, model, data):
         """Leave tool/schema/stream fields intact; explicit client parameters win."""

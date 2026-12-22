@@ -145,9 +145,10 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
             # A client that asks for progress itself keeps every event.
             reply = await lan.post('/v1/chat/completions', json={'model': SINGLE, 'stream': True, 'return_progress': True, 'messages': [{'role': 'user', 'content': 'hi'}]})
             self.assertIn('prompt_progress', reply.text)
-            # vLLM profiles receive continuous usage instead; the stream is untouched.
+            # vLLM profiles are asked for continuous usage as well, and a runtime's progress events are removed the same way.
             reply = await lan.post('/v1/chat/completions', json={'model': MODEL, 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]})
-            self.assertEqual(self.payloads[-1]['stream_options'], {'include_usage': True, 'continuous_usage_stats': True}); self.assertIn('prompt_progress', reply.text)
+            self.assertEqual(self.payloads[-1]['stream_options'], {'include_usage': True, 'continuous_usage_stats': True}); self.assertTrue(self.payloads[-1]['return_progress'])
+            self.assertNotIn('prompt_progress', reply.text); self.assertIn('"content":"Hi"', reply.text)
             reply = await lan.post('/v1/chat/completions', json={'model': SINGLE, 'stream': False, 'messages': [{'role': 'user', 'content': 'hi'}]})
             self.assertNotIn('return_progress', self.payloads[-1])
 
@@ -166,34 +167,32 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
                                              part(4096), reply, usage, b'data: [DONE]\n\n'))
         self.gate.set()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:
-            with patch.object(s, 'STREAM_PROGRESS_MODELS', {MODEL}):
-                for path, kind in [('messages', 'ping'), ('responses', 'response.in_progress')]:
-                    body = dict(model=MODEL, stream=True)
-                    if path == 'messages':
-                        body.update(max_tokens=128, messages=[{'role': 'user', 'content': 'hi'}])
-                    else:
-                        body.update(input=[{'type': 'message', 'role': 'user',
-                                            'content': [{'type': 'input_text', 'text': 'hi'}]}])
-                    result = await lan.post('/v1/' + path, json=body)
-                    self.assertEqual(result.status_code, 200, result.text)
-                    upstream = self.payloads[-1]
-                    self.assertTrue(upstream['return_progress'])
-                    self.assertTrue(upstream['stream_options']['include_usage'])
-                    self.assertNotIn('timings_per_token', upstream)
-                    self.assertNotIn('continuous_usage_stats', upstream['stream_options'])
-                    events = [json.loads(line[5:]) for line in result.text.splitlines() if line.startswith('data:')]
-                    cursors = [e for e in events if 'prompt_progress' in e]
-                    self.assertEqual([e['type'] for e in cursors], [kind]*3)
-                    self.assertEqual([e['prompt_progress']['processed'] for e in cursors], [1024, 2560, 4096])
-                    self.assertTrue(all(e['prompt_progress']['cache'] == 1024 for e in cursors))
-                    self.assertNotIn('private', result.text)
-                    final = events[-2] if path == 'messages' else events[-1]['response']
-                    self.assertEqual(final['timings'], timings)
-                    if path == 'responses':
-                        self.assertEqual(events[-1]['timings'], timings)
-                    self.assertEqual(final['usage']['output_tokens'], 12)
-                    self.assertNotIn('prompt_progress', final)
-                self.assertFalse(self.deck.live_fields(MODEL, {'stream': False})[1])
+            for path, kind in [('messages', 'ping'), ('responses', 'response.in_progress')]:
+                body = dict(model=MODEL, stream=True)
+                if path == 'messages':
+                    body.update(max_tokens=128, messages=[{'role': 'user', 'content': 'hi'}])
+                else:
+                    body.update(input=[{'type': 'message', 'role': 'user',
+                                        'content': [{'type': 'input_text', 'text': 'hi'}]}])
+                result = await lan.post('/v1/' + path, json=body)
+                self.assertEqual(result.status_code, 200, result.text)
+                upstream = self.payloads[-1]
+                self.assertTrue(upstream['return_progress'])
+                self.assertTrue(upstream['stream_options']['include_usage'])
+                self.assertNotIn('timings_per_token', upstream)
+                events = [json.loads(line[5:]) for line in result.text.splitlines() if line.startswith('data:')]
+                cursors = [e for e in events if 'prompt_progress' in e]
+                self.assertEqual([e['type'] for e in cursors], [kind]*3)
+                self.assertEqual([e['prompt_progress']['processed'] for e in cursors], [1024, 2560, 4096])
+                self.assertTrue(all(e['prompt_progress']['cache'] == 1024 for e in cursors))
+                self.assertNotIn('private', result.text)
+                final = events[-2] if path == 'messages' else events[-1]['response']
+                self.assertEqual(final['timings'], timings)
+                if path == 'responses':
+                    self.assertEqual(events[-1]['timings'], timings)
+                self.assertEqual(final['usage']['output_tokens'], 12)
+                self.assertNotIn('prompt_progress', final)
+            self.assertFalse(self.deck.live_fields(MODEL, {'stream': False})[1])
 
     async def test_profiles_carry_parallel_requests_into_launch_flags(self):
         source, _ = self.source_fixture()

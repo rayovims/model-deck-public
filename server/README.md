@@ -135,14 +135,12 @@ Secrets come from the environment only.
 | `MODEL_DECK_API_KEY`     | Bearer key for `/bridge/model-deck/*`, at least 32 characters. The web client's `MODEL_DECK_BRIDGE_KEY` and the orchestrator's `MODEL_DECK_API_KEY` hold the same value.                                                                                               |
 | `MODEL_DECK_DATA_KEY`    | Fernet key that seals chats, request details and the Hugging Face and Brave tokens in the state directory. Generate one with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Losing it makes those rows unreadable. |
 | `MODEL_DECK_ALERT_TOKEN` | Optional bearer token for `alertUrl`.                                                                                                                                                                                                                            |
-| `MODEL_DECK_STREAM_PROGRESS_MODELS` | Optional comma-separated exact profile IDs for custom runtimes with Chat Completions `return_progress` support. Defaults to empty. |
 
-Enable this only after the engine reports a cumulative `prompt_progress`
-object with `total`, `cache` and `processed` token counts. The last count
-includes the cached prefix. The gateway forwards validated progress in
-Messages pings and Responses in-progress events. Ordinary Chat Completions
-clients keep their existing stream unless they explicitly request progress.
-This setting replaces the vLLM scheduler estimate for the listed profiles.
+The server asks every runtime for `return_progress`. It forwards validated
+readings in Messages pings and Responses in-progress events, and prefers them to
+its estimate from vLLM's counters. Ordinary Chat Completions clients keep their
+existing stream unless they ask for progress themselves. Check a new model with
+`python -m model_deck_server.check_progress`.
 
 ## Configuration
 
