@@ -26,10 +26,10 @@ from .store import StateError, state_errors, warn_if_empty
 log = logging.getLogger("model-deck")
 
 TABLES = ("downloads", "artifacts", "requests", "request_details", "chats", "profiles", "settings", "image_jobs", "voices", "voice_scripts",
-          "operations")
+          "operations", "jobs")
 # Small tables every poll reads and few operations write: served from memory until a write. Chats and the request
 # history are never held this way.
-CACHED = ("downloads", "artifacts", "profiles", "settings", "image_jobs")
+CACHED = ("downloads", "artifacts", "profiles", "settings", "image_jobs", "jobs")
 # Written several times a second for every reply, by a thread (later).
 HISTORY = ("requests", "request_details")
 # A table or summary read from memory is read again after this long even without a write from this process.

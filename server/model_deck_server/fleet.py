@@ -100,6 +100,11 @@ def worker(machine):
     return machine["folder"] + "/deck_transfer.py"
 
 
+def runner(machine):
+    """The job runner, beside the machine's other helpers. The server installs it there itself (jobs.py)."""
+    return worker(machine).rsplit("/", 1)[0] + "/deck_jobs.py"
+
+
 def text(row, where):
     for key, limit in LABELS.items():
         value = row.get(key)

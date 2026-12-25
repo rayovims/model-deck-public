@@ -436,6 +436,7 @@ class Comfy:
                     raise Conflict("This machine is serving a request or changing a model. Wait for it to finish before generating an image.")
                 if self.deck.studio:
                     self.deck.studio.refuse(lane)
+                self.deck.jobs.refuse(lane)
                 ident = secrets.token_hex(12)
                 # The marker closes admission while the remote queue accepts the prompt.
                 self.s.RT.requests[ident] = {"machine": lane, "model": "", "deckControl": True, "cold": False, "task": asyncio.current_task(), "deadline": time.time()+600}
@@ -497,6 +498,7 @@ class Comfy:
                     raise Conflict("This machine is busy. Wait for its requests and operations to finish.")
                 if self.deck.studio:
                     self.deck.studio.refuse(lane)
+                self.deck.jobs.refuse(lane)
                 if action == "stop" and (not row["online"] or row["running"] or row["queued"]):
                     raise Conflict("ComfyUI must be reachable and its queue empty before stopping the instance.")
                 if action == "start" and row["online"]:
@@ -543,6 +545,7 @@ class Comfy:
                     raise Conflict("This machine is serving a request or changing a model. Wait before submitting the workflow.")
                 if self.deck.studio:
                     self.deck.studio.refuse(lane)
+                self.deck.jobs.refuse(lane)
                 marker = secrets.token_hex(12)
                 self.s.RT.requests[marker] = {"machine": lane, "model": "", "deckControl": True, "cold": False,
                                            "task": asyncio.current_task(), "deadline": time.time()+600}

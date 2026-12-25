@@ -117,6 +117,8 @@ class RuntimeControls(ResidentModels):
             self.s.assert_lane(lane)
             if self.comfy.busy(lane):
                 raise Conflict("ComfyUI has active or unconfirmed work on this machine. Refresh Images before changing models.")
+            if kind != "unload":  # An unload only gives a job more room, and is how a job makes it.
+                self.jobs.refuse(lane)
             entries = self.s.RT.requests
             if self.s.RT.load or any(v.get("deckControl") for v in entries.values()):
                 raise Conflict("Another model operation is already running. Wait for it to finish.")
@@ -163,6 +165,7 @@ class RuntimeControls(ResidentModels):
         elif kind not in ("unload", "configure", "remove-profile"):
             raise Conflict("Invalid model operation.")
         lane = self.control_lane(kind, data, model)
+        if kind == "unload": self.jobs.let_go(model)
         if kind == "unload" and await self.stop_waiting(model):
             self.s.assert_lane(lane)
             ident, at = secrets.token_hex(12), time.time()

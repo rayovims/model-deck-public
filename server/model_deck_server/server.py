@@ -799,7 +799,9 @@ def settle_power(machine,online):
     if online and state in ('waking','asleep'): RT.power[machine]={'state':'awake','since':time.time()}
     elif online and state=='sleeping' and time.time()-since>SLEEP_LIMIT:
         RT.power[machine]={'state':'awake','since':time.time(),'note':'The machine did not go to sleep. A program may have refused, or it woke again.'}
-    elif not online and state in ('sleeping','awake'): RT.power[machine]={'state':'asleep','since':time.time()}
+    elif not online and state in ('sleeping','awake'):
+        # Unasked, it may as well be restarting under somebody's hands: a job waits a while before it wakes such a machine.
+        RT.power[machine]={'state':'asleep','since':time.time(),**({'unasked':True} if state=='awake' else {})}
     elif not online and state=='waking' and time.time()-since>WAKE_LIMIT:
         RT.power[machine]={'state':'asleep','since':time.time(),'note':'The machine did not answer after the wake packets. Check that it is plugged in and Wake-on-LAN is on.'}
 
@@ -1062,6 +1064,8 @@ async def enter_request(model, domain='llama', ident=None, meta=None, wait=True,
             loaded=await running(lane=own) if domain=='llama' else []
             await deck.comfy.refuse(machine_of(model) if domain == "llama" else "head", reject=not wait, loaded=model in loaded)
             if domain=='llama': loaded=await running(lane=own)  # A probe can take seconds, and a model can come or go meanwhile.
+            if model in loaded and await deck.jobs.ended_beside(model,own): loaded=[m for m in loaded if m!=model]
+            fresh=domain!='llama' and deck.jobs.holder('head') and not await ollama_holds(model)
             if missing and model not in loaded: raise Conflict(missing)
             ready=set(await running(ready=True,lane=own)) if model in loaded else set()
             async with RT.slots:
@@ -1085,8 +1089,9 @@ async def enter_request(model, domain='llama', ident=None, meta=None, wait=True,
                 # The load tracker and the control marker are single, so a cold start also waits for a load or control operation on any machine.
                 loading=cold and any(k!=ident and not v.get('queued') and (v.get('cold') or v.get('deckControl')) for k,v in RT.requests.items())
                 admitted=not ahead and (serving or not active) and not loading and not deck.comfy.busy(machine)
+                if cold or fresh: deck.jobs.refuse(lane_of(machine))  # At once: a render takes hours, and whoever asked can use another machine.
                 if admitted:
-                    RT.requests[ident]={'model':model,'machine':machine,'task':asyncio.current_task(),'deadline':deadline,'cold':cold}
+                    RT.requests[ident]={'model':model,'machine':machine,'task':asyncio.current_task(),'deadline':deadline,'cold':cold,'ollama':domain!='llama'}
                     if (meta or {}).get('ephemeral'): RT.requests[ident]['noAutoLoad']=True
                     with contextlib.suppress(Exception):
                         if queued: deck.trace_admit(ident,cold)
@@ -1550,6 +1555,10 @@ def same_origin(request):
     except ValueError:
         return name=='localhost' or '.' not in name or name.endswith('.local') or name==urllib.parse.urlsplit(SETTINGS['publicApiBase']).hostname
 
+def job_file(request):
+    """The owner sending one file of a job. It is streamed to the disk, so it may be larger than what is held in memory."""
+    return listener(request)=='api' and request.method=='PUT' and re.match(r'/bridge/(model-deck|ownlight)/jobs/[a-f0-9]{24}/files/.',request.url.path)
+
 def ephemeral_chat(request):
     """An opt-out of capture on exactly the supported LAN chat endpoint."""
     return (listener(request)=='gateway' and request.method=='POST' and request.url.path=='/v1/chat/completions'
@@ -1570,7 +1579,7 @@ async def perimeter(request,call_next):
     elif foreign_form(request): return error('Requests from another website are refused. Send JSON from an app or a script on your network.',403,'cross_origin')
     length=request.headers.get('content-length','0')
     try:
-        if int(length)>MAX_BODY: return error(f'Request exceeds {MAX_BODY >> 20} MB.',413,'request_too_large')
+        if int(length)>MAX_BODY and not job_file(request): return error(f'Request exceeds {MAX_BODY >> 20} MB.',413,'request_too_large')
     except ValueError: return error('Invalid content length.',400,'invalid_request')
     try:
         response=await call_next(request)

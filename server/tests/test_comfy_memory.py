@@ -18,7 +18,7 @@ class MemoryTests(unittest.IsolatedAsyncioTestCase):
             RT=SimpleNamespace(slots=asyncio.Condition(), requests={}),
             DB=SimpleNamespace(assert_operator=Mock(), audit=Mock()), lane_entries=lambda lane: {},
             fetch_json=AsyncMock(return_value={"running": []}), unload_machine=AsyncMock())
-        self.deck = SimpleNamespace(s=self.s, studio=None, command=AsyncMock())
+        self.deck = SimpleNamespace(s=self.s, studio=None, jobs=Mock(), command=AsyncMock())
         self.comfy = Comfy(self.deck, [self.instance])
         self.row = {"online": True, "running": 0, "queued": 0, "checkpoints": ["fixture.safetensors"]}
         self.comfy.probe = AsyncMock(return_value=self.row)

@@ -459,6 +459,9 @@ class ResidentModels:
         machines, holds = self.machine_ids(profile), {m: self.machine_ids(candidate_profiles[m]) for m in candidates}
         if any(free < need for free, _ in memory) and not candidates:
             raise Conflict('Available memory changed. Retry and choose models to unload.')
+        # The model may have ended since this request was let in beside a job, as one that needs no load.
+        self.jobs.refuse(self.s.lane_of(profile.get('machine', 'head')))
+        if not self.s.RT.requests[ident].get('deckControl'): self.s.RT.requests[ident]['cold'] = True  # No job takes the card from here on.
         started = False
         unloading = None
         self.s.DB.set_setting('deck.residency-pending', model)

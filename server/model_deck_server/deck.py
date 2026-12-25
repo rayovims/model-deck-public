@@ -38,7 +38,7 @@ from .tasks import OwnedTask, run_program
 from .web import WebTools
 from .storage import ModelStorage
 from .usage import UsageLedger
-from . import fleetview, names, orchestration, studio, comfy, voice
+from . import comfy, fleetview, jobs, names, orchestration, studio, voice
 
 HUB = "https://huggingface.co"
 DISK_SECONDS = 60  # Free space changes slowly; a download or a deletion here reads the disks again sooner.
@@ -103,6 +103,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         self.studio = studio.Studio(server, server.STUDIO) if server.STUDIO else None
         self.comfy = comfy.Comfy(self, server.SETTINGS.get("comfy", []))
         self.voice = voice.Voice(self)
+        self.jobs = jobs.Jobs(self)
         for row in self.db.all("downloads"):
             if row["status"] not in TERMINAL:
                 row.update(status="paused", intent=None, autoResume=False, error="The agent restarted. Resume this download when ready.")
@@ -426,7 +427,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
                 if machine["id"] in activity:
                     machine["activity"] = activity[machine["id"]]
         for machine in machines:
-            activity = self.comfy.activity(machine["id"], readings[machine["id"]])
+            activity = self.comfy.activity(machine["id"], readings[machine["id"]]) + self.jobs.activity(machine["id"])
             if activity:
                 machine["activity"] = machine.get("activity", []) + activity
             comfy = self.comfy.controls(machine["id"])
@@ -707,6 +708,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
     async def tick(self):
         if self.closed:
             return
+        self.jobs.tick()
         watched = self.watched()
         # ComfyUI's index and the runtimes' counters only feed what owner clients show, so they refresh while
         # someone watches or ComfyUI has work to reconcile. Admission probes what it needs itself.
@@ -862,6 +864,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         if self.comfy.task and not self.comfy.task.done():
             tasks.append(self.comfy.task)
         tasks += self.comfy.asking.values()
+        tasks += self.jobs.close()
         if self.studio and self.studio.task and not self.studio.task.done():
             tasks.append(self.studio.task)
         tasks += [v["task"] for v in self.s.RT.requests.values() if v.get("deckControl") and v.get("task")]
@@ -872,6 +875,8 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
 
     async def route(self, request, path):
         method = request.method
+        if path == 'jobs' or path.startswith('jobs/'):
+            return await self.jobs.route(request, method, path)  # It reads its own bodies: a job's files are streamed.
         # An action that names everything in its path takes no body, so a bare POST (curl -X POST) works.
         bodyless = re.fullmatch(r"machines/[a-z0-9][a-z0-9-]{1,31}/(wake|sleep)|downloads/[a-f0-9]{24}/(pause|resume|retry|cancel)", path)
         data = await self.s.body(request, optional=bool(bodyless)) if method in ("POST", "PUT") else {}

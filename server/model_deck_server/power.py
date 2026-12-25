@@ -103,10 +103,18 @@ class PowerControl:
             raise Conflict(f"{record['name']} is serving a request or a model operation. Wait for it to finish before putting it to sleep.")
         if any(machine in row["destinations"] and row["status"] in ACTIVE_DOWNLOADS for row in self.db.all("downloads")):
             raise Conflict(f"A download to {record['name']} is running. Pause it before putting the machine to sleep.")
+        if job := next(iter(self.jobs.active(machine)), None):
+            raise Conflict(f"{record['name']} is working on the job {job['name']}. Wait for it to finish or stop it before putting the machine to sleep.")
         self.cancel_wake(machine)
-        # The helper answers, then sleeps; its connection ends with the machine, so its exit code says nothing.
-        await self.machine_helper(machine, "sleep", timeout=12, lenient=True)
-        self.s.RT.power[machine] = {"state": "sleeping", "since": time.time()}
+        # Said before the helper is asked, so that no job starts there in between.
+        before, self.s.RT.power[machine] = self.s.RT.power.get(machine), {"state": "sleeping", "since": time.time()}
+        try:
+            # The helper answers, then sleeps; its connection ends with the machine, so its exit code says nothing.
+            await self.machine_helper(machine, "sleep", timeout=12, lenient=True)
+        except BaseException:
+            if before is None: self.s.RT.power.pop(machine, None)
+            else: self.s.RT.power[machine] = before
+            raise
         self.s.probe_soon(machine)
         self.s.DB.audit("deck.machine-sleep", machine)
         return {"machine": machine, "power": self.power_state(machine)}

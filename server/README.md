@@ -144,6 +144,9 @@ profile's stale llama-swap entry. Timeouts, active requests, and an
 unreachable helper leave the entry alone. This check never restarts a
 runtime or reloads weights.
 
+The job runner, `deck_jobs.py`, is the exception: the server puts it on each
+machine that takes jobs and replaces it after an update.
+
 ## Environment
 
 Secrets come from the environment only.
@@ -315,6 +318,52 @@ tokens would cost on OpenRouter. `PUT usage/settings` takes `since`
 model id to OpenRouter id, null to remove). Only a model given an OpenRouter id
 makes the server call `openrouter.ai`, once a day, for that model's public price
 list.
+
+### Jobs
+
+`jobs/*` on the owner API is a queue for renders and other commands. The LAN
+gateway does not serve it, because a job runs any command its sender names, as
+the login user of the machine it runs on.
+
+| Route                                     |                                                                                                                         |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `GET jobs`                                | The queue in order, the newest finished jobs, and every machine with its slots and why it takes none                     |
+| `POST jobs`                               | `name`, `kind` (`command` or `blender`), `command` or `blender`, `needs`, `files` (`path`, `size`), `from`              |
+| `PUT jobs/<id>/files/<path>`              | One file, streamed to the disk. The answer has its size and SHA-256                                                     |
+| `POST jobs/<id>/send`                     | Queues a job once all its files are there. A job without files is queued at once                                        |
+| `GET jobs/<id>`                           | The job, the end of its output and its results                                                                          |
+| `GET jobs/<id>/results/<path>`            | One result, with `Range`                                                                                                |
+| `POST jobs/<id>/received`                 | Says that the results arrived, so the copy here may go sooner                                                           |
+| `POST jobs/<id>/next`, `stop`, `again`    | To the front of the queue, stop, and queue a finished job once more                                                     |
+| `DELETE jobs/<id>`                        | Removes a finished job and its files                                                                                    |
+| `PUT jobs/settings`, `order`, `machines/<id>` | `paused`; `machines`, the order in which graphics cards are tried; `enabled` and `unload` for one machine            |
+
+A machine runs one job on its graphics card and one on its processor at a time.
+Jobs for the card go to the first machine in the owner's order that can start
+now, the rest to the machine with the most idle processor. Machines that stand
+alone take jobs until they are switched off; Sparks only when switched on.
+
+A job for the card starts beside a loaded model when the card has room for
+both. Otherwise the model is unloaded for it, if the machine allows that. The
+job's files are copied first, then the model has to have answered nothing for
+two minutes. It is loaded again after the last job. While a job has the card,
+models that are loaded go on answering and nothing new is loaded there. A
+program whose job was given up keeps its place until the machine confirms that
+it ended.
+
+A Windows PC with power control is woken only for a job no awake machine can
+start, and put back to sleep five minutes after its last job. One that went
+without being asked to is left alone for five minutes, since it may be
+restarting. Awake for another reason, it takes only jobs that name it.
+
+Jobs run detached on their machine, so they outlast a restart of this server. A
+Blender job whose machine has not answered for three minutes goes on elsewhere
+from its missing frames, once it has ended after half an hour. A command waits
+for its machine for a day, because it would begin anew elsewhere.
+
+Files stay in `jobs/` in the state folder for three days once `received` said
+they arrived, and for fourteen otherwise. The newest 200 finished jobs stay
+listed, and older ones as long as their results were not collected.
 
 ## Tests
 

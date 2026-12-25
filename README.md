@@ -91,6 +91,15 @@ each one’s loaded models. Everything is derived from the server’s state in
 app change. Machines, Add a machine produces a checked configuration entry for
 a Mac Studio or a Windows PC.
 
+### Jobs
+
+The server also queues renders and other work that needs a computer, and runs
+each on a machine that is free and able to do it: a Blender file, an ffmpeg
+command, a script. The files travel to the machine, and what the program wrote
+travels back. A render and a model load never meet on one graphics card. The
+queue has no page in this app; [Ownlight](https://ownlight.ai) shows and fills
+it. See [the queue's rules and routes](server/README.md#jobs).
+
 ### Discover
 
 Discover searches Hugging Face and opens a model’s files and destination in a
