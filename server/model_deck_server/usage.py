@@ -1,9 +1,9 @@
 """The usage ledger's owner view: tokens per day, what the same tokens would cost from a cloud provider, and the GPU
-energy the Spark pair drew.
+energy the machines drew.
 
 Cloud prices come from OpenRouter's public model endpoints, read once a day: the model maker's own endpoint when
-OpenRouter lists one, otherwise the price most of its providers charge. Power is nvidia-smi's GPU reading, so it
-leaves out the rest of each machine.
+OpenRouter lists one, otherwise the price most of its providers charge. Power is each machine's own GPU reading, so it
+leaves out the rest of the machine.
 """
 import asyncio
 import re
@@ -76,12 +76,19 @@ def summed(rows):
     return total
 
 
+def split(rows, key):
+    parts = {}
+    for row in rows:
+        parts.setdefault(key(row), []).append(row)
+    return parts
+
+
 def figures(rows, energy, prices, cloud_models, cents):
     total = summed(rows)
     low = high = 0.0
     priced = unpriced = 0
-    for model in {r['model'] for r in rows}:
-        part = summed(r for r in rows if r['model'] == model)
+    for model, own in split(rows, lambda r: r['model']).items():
+        part = summed(own)
         price = prices.get(cloud_models.get(model))
         if price:
             a, b = cloud_cost(part, price)
@@ -116,17 +123,16 @@ def report(rows, energy, settings, prices, names, now, live=(), watts=None):
     today = day(now)
     since = date.fromisoformat(settings['since']) if settings['since'] else None
     cloud_models, cents = settings['cloudModels'], settings['electricityCentsPerKwh']
+    # The ledger only grows, so each day and each model takes its own rows and never looks through all of them.
+    counted, drawn = split(rows, lambda r: day(r['hour'])), split(energy, lambda e: day(e['hour']))
 
-    def period(keep, detail=True):
-        kept = [r for r in rows if keep(day(r['hour']))]
-        drawn = [e for e in energy if keep(day(e['hour']))]
-        result = figures(kept, drawn, prices, cloud_models, cents)
-        if detail:
-            result['byModel'] = sorted(({'model': m, 'name': names.get(m, m), 'cloudModel': cloud_models.get(m),
-                                         **figures([r for r in kept if r['model'] == m], [], prices, cloud_models, cents)}
-                                        for m in {r['model'] for r in kept}), key=lambda r: -(r['inputTokens'] + r['outputTokens']))
-            result['byClient'] = sorted(({'client': c, **figures([r for r in kept if r['client'] == c], [], prices, cloud_models, cents)}
-                                         for c in {r['client'] for r in kept}), key=lambda r: -(r['inputTokens'] + r['outputTokens']))
+    def period(keep):
+        kept = [r for d, own in counted.items() if keep(d) for r in own]
+        result = figures(kept, [e for d, own in drawn.items() if keep(d) for e in own], prices, cloud_models, cents)
+        result['byModel'] = sorted(({'model': m, 'name': names.get(m, m), 'cloudModel': cloud_models.get(m), **figures(own, [], prices, cloud_models, cents)}
+                                    for m, own in split(kept, lambda r: r['model']).items()), key=lambda r: -(r['inputTokens'] + r['outputTokens']))
+        result['byClient'] = sorted(({'client': c, **figures(own, [], prices, cloud_models, cents)}
+                                     for c, own in split(kept, lambda r: r['client']).items()), key=lambda r: -(r['inputTokens'] + r['outputTokens']))
         return result
 
     first = since or today - timedelta(days=29)
@@ -136,7 +142,7 @@ def report(rows, energy, settings, prices, names, now, live=(), watts=None):
             'periods': {'today': period(lambda d: d == today),
                         'since': period(lambda d: d >= since) if since else None,
                         'all': period(lambda d: True)},
-            'days': [{'date': d.isoformat(), **period(lambda x, d=d: x == d, detail=False)} for d in days]}
+            'days': [{'date': d.isoformat(), **figures(counted.get(d, []), drawn.get(d, []), prices, cloud_models, cents)} for d in days]}
 
 
 def validated(current, data):
@@ -224,26 +230,30 @@ class UsageLedger:
         names.update({m['id']: m['name'] for m in self.s.RT.catalog if m.get('name') and m['name'] != m['id']})
         live = [(t.data['model'], t.client, {**t.data, **t.round_totals()}) for t in self.traces.values()
                 if not t.terminal and t.data['model'] != '—']
-        fresh = time.time() - self.s.RT.machines_at < POWER_GAP
-        watts = [m['powerWatts'] for m in self.s.RT.machines if fresh and m.get('online') and number(m.get('powerWatts'))]
-        stored = self.usage_prices()
-        result = report(self.db.usage_rows(), self.db.energy_rows(), self.usage_settings(), stored['models'], names, time.time(),
-                        live, sum(watts) if watts else None)
+        watts = [m['powerWatts'] for m, at in self.s.last_readings().values()
+                 if time.time() - at < POWER_GAP and m.get('online') and number(m.get('powerWatts'))]
+        stored, chosen = self.usage_prices(), self.usage_settings()
+        # Beside the event loop: every running answer would stand still for as long as the ledger takes.
+        result = await asyncio.to_thread(lambda: report(self.db.usage_rows(), self.db.energy_rows(), chosen, stored['models'], names, time.time(),
+                                                        live, sum(watts) if watts else None))
         return {**result, 'pricesCheckedAt': stored['checkedAt'], 'priceError': stored['error']}
 
     async def sample_power(self):
-        """Add the GPU energy the head pair drew since the last reading, from the same readings the Machines view uses."""
-        machines = await self.s.telemetry()
-        at = self.s.RT.machines_at
-        for machine in machines:
-            watts, last = machine.get('powerWatts'), self.power_last.get(machine['id'])
+        """Add the GPU energy each machine drew since its last reading, from the same readings the Machines view uses."""
+        await self.s.telemetry()
+        for machine in self.s.FLEET.standalone:
+            # One that is off or asleep is left alone, and counts again once something else has found it awake.
+            if self.s.reachable(machine['id']):
+                self.s.schedule_standalone_probe(machine['id'])
+        for ident, (machine, at) in self.s.last_readings().items():
+            watts, last = machine.get('powerWatts'), self.power_last.get(ident)
             if not machine.get('online') or not number(watts):
-                self.power_last.pop(machine['id'], None)
+                self.power_last.pop(ident, None)
                 continue
             if last and 0 < at - last[0] <= POWER_GAP:
-                self.db.add_energy(int(at) // 3600 * 3600, machine['id'], (last[1] + watts) / 2 * (at - last[0]), at - last[0])
+                await asyncio.to_thread(self.db.add_energy, int(at) // 3600 * 3600, ident, (last[1] + watts) / 2 * (at - last[0]), at - last[0])
             if not last or at > last[0]:
-                self.power_last[machine['id']] = (at, watts)
+                self.power_last[ident] = (at, watts)
 
     def usage_tick(self):
         """Background work for the ledger: a power reading every POWER_INTERVAL seconds and the daily price check."""

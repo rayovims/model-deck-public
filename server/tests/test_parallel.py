@@ -102,7 +102,7 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(s, 'require_model', AsyncMock(return_value=profile)), patch.object(s, 'clear_other_domain', AsyncMock()):
             ident, _ = await s.enter_request(SINGLE)
             with self.assertRaises(Conflict) as cold: await s.enter_request(MODEL, wait=False)
-            self.assertIn('needs the machine to itself', str(cold.exception))
+            self.assertIn(f'{SINGLE} is answering a request on the DGX Spark pair', str(cold.exception))
             waiter = asyncio.create_task(s.enter_request(MODEL))
             await self.wait_until(lambda: self.counts() == (1, 1))
             await s.finish_request(ident, True)
@@ -193,6 +193,28 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(final['usage']['output_tokens'], 12)
                 self.assertNotIn('prompt_progress', final)
             self.assertFalse(self.deck.live_fields(MODEL, {'stream': False})[1])
+
+    async def test_omlx_replies_carry_the_same_timings_on_the_translated_routes_only(self):
+        usage = {'prompt_tokens': 3540, 'completion_tokens': 23, 'total_tokens': 3563, 'prompt_tokens_details': {'cached_tokens': 0},
+                 'time_to_first_token': 1.68, 'prompt_eval_duration': 1.68, 'generation_duration': 0.2,
+                 'prompt_tokens_per_second': 2102.44, 'generation_tokens_per_second': 112.93}
+        await s.RT.http.aclose()
+        s.RT.http = self.runtime([MODEL], sse({'choices': [{'index': 0, 'delta': {'content': 'done'}, 'finish_reason': 'stop'}]},
+                                             {'choices': [], 'usage': usage}, b'data: [DONE]\n\n'))
+        self.gate.set()
+        say = [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'hi'}]}]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app), base_url='http://fixture:9292') as lan:
+            finals = {}
+            for path, body in (('messages', {'max_tokens': 128, 'messages': [{'role': 'user', 'content': 'hi'}]}), ('responses', {'input': say}),
+                               ('chat/completions', {'messages': [{'role': 'user', 'content': 'hi'}], 'stream_options': {'include_usage': True}})):
+                reply = await lan.post('/v1/' + path, json={'model': MODEL, 'stream': True, **body})
+                self.assertEqual(reply.status_code, 200, reply.text)
+                finals[path] = [json.loads(line[5:]) for line in reply.text.splitlines() if line.startswith('data: {')]
+        timings = {'cache_n': 0, 'prompt_n': 3540, 'prompt_ms': 1683.758, 'prompt_per_second': 2102.44, 'predicted_n': 23, 'predicted_ms': 203.666, 'predicted_per_second': 112.93}
+        self.assertEqual([e['timings'] for e in finals['messages'] if e['type'] == 'message_delta'], [timings])
+        self.assertEqual((finals['responses'][-1]['timings'], finals['responses'][-1]['response']['timings']), (timings, timings))
+        self.assertEqual([e['usage'] for e in finals['chat/completions'] if e.get('usage')], [usage])
+        self.assertNotIn('timings', json.dumps(finals['chat/completions']))
 
     async def test_profiles_carry_parallel_requests_into_launch_flags(self):
         source, _ = self.source_fixture()
@@ -330,6 +352,24 @@ class ParallelAdmissionTests(unittest.IsolatedAsyncioTestCase):
         await self.deck.poll_runtime_metrics()
         self.assertEqual((await self.deck.state())['runtime'], [])
 
+    async def test_a_running_llama_reply_shows_its_own_speed_where_the_counters_stand_at_zero(self):
+        model = 'deck-' + 'f' * 16
+        silent = LLAMA_METRICS.replace('812.5', '0').replace('38.25', '0')
+        self.deck.runtime_metrics = {m: runtime_metrics(m, e, silent) for m, e in ((model, 'llama.cpp'), (MODEL, 'llama.cpp'))}
+        async def speeds(): return {r['model']: (r['promptTps'], r['decodeTps']) for r in (await self.deck.state())['runtime']}
+        self.assertEqual(await speeds(), {model: (None, None), MODEL: (None, None)})
+        for ident in 'ab':
+            self.deck.traces[ident] = Trace(self.deck.db, ident * 24, model, 'api', seal=s.seal)
+            self.deck.traces[ident].begin('/v1/chat/completions', {'stream': True}, 'llama.cpp')
+        # As a live GLM 5.4 streams: the reading of a prompt first, then each token with its timings.
+        self.deck.traces['a'].event({'choices': [{'index': 0, 'delta': {'role': 'assistant'}}], 'prompt_progress': {'total': 9000, 'processed': 4000, 'cache': 0, 'time_ms': 10000}})
+        self.assertEqual((await speeds())[model], (400.0, None))
+        self.deck.traces['a'].event({'choices': [{'index': 0, 'delta': {'content': 'Hi'}}], 'timings': {'cache_n': 0, 'prompt_n': 9000, 'prompt_ms': 20000, 'prompt_per_second': 450.0, 'predicted_n': 12, 'predicted_ms': 1000, 'predicted_per_second': 12.0}})
+        self.deck.traces['b'].event({'choices': [{'index': 0, 'delta': {'content': 'Ho'}}], 'timings': {'cache_n': 0, 'prompt_n': 9000, 'prompt_ms': 20000, 'prompt_per_second': 450.0, 'predicted_n': 9, 'predicted_ms': 1000, 'predicted_per_second': 9.0}})
+        self.assertEqual(await speeds(), {model: (None, 11.0 + 8.0), MODEL: (None, None)})  # A trace times the tokens after the first.
+        for trace in self.deck.traces.values(): trace.finish('completed')
+        self.assertEqual(await speeds(), {model: (None, None), MODEL: (None, None)})
+
 
 class LiveTraceTests(unittest.TestCase):
     def setUp(self):
@@ -365,6 +405,9 @@ class LiveTraceTests(unittest.TestCase):
         first['at'] -= 2
         second = runtime_metrics('v', 'vllm', 'vllm:num_requests_running 1\nvllm:prompt_tokens_total 300\nvllm:generation_tokens_total 130\n', first)
         self.assertAlmostEqual(second['decodeTps'], 40, delta=1); self.assertAlmostEqual(second['promptTps'], 100, delta=2)
+        # A two-Spark SGLang recipe is registered as vLLM and counts under its own names.
+        sglang = runtime_metrics('s', 'vllm', 'sglang:num_running_reqs{model_name="m"} 2.0\nsglang:num_queue_reqs{model_name="m"} 1.0\nsglang:token_usage{model_name="m"} 0.25\nsglang:prompt_tokens_total{model_name="m"} 900.0\nsglang:generation_tokens_total{model_name="m"} 70.0\n')
+        self.assertEqual([sglang[k] for k in ('requestsProcessing', 'requestsDeferred', 'kvCacheUsage', 'promptTokensTotal', 'predictedTokensTotal')], [2, 1, .25, 900, 70])
 
     async def test_request_feed_returns_only_rows_written_after_since(self):
         first = Trace(self.deck.db, 'a' * 24, 'small', 'personal', seal=s.seal); first.finish('completed')

@@ -44,12 +44,18 @@ SESSIONS = """
 """.format(**LEGACY)
 
 
+UNFINISHED = "json_extract(value,'$.status') NOT IN ('completed','failed','cancelled','rejected')"
+
+
 class SessionStore:
     def init_sessions(self, db):
         db.execute("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, name TEXT NOT NULL, started REAL NOT NULL, ended REAL)")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_open_session ON sessions((1)) WHERE ended IS NULL")
         db.execute("CREATE INDEX IF NOT EXISTS requests_session ON requests(json_extract(value,'$.sessionId'), json_extract(value,'$.startedAt'))")
         db.execute("CREATE INDEX IF NOT EXISTS requests_updated ON requests(updated)")
+        # The history is kept for ever. Its newest page and the requests a restart cut off are found without reading it.
+        db.execute("CREATE INDEX IF NOT EXISTS requests_started ON requests(json_extract(value,'$.startedAt'), id)")
+        db.execute(f"CREATE INDEX IF NOT EXISTS requests_unfinished ON requests(id) WHERE {UNFINISHED}")
         if not db.execute('SELECT 1 FROM sessions LIMIT 1').fetchone():
             started = db.execute("SELECT min(json_extract(value,'$.startedAt')) FROM requests").fetchone()[0]
             ident = secrets.token_hex(12)
@@ -60,10 +66,9 @@ class SessionStore:
     def recover_requests(self):
         with self.connect() as db:
             now = time.time()
-            db.execute("""UPDATE requests SET value=json_set(value,'$.status','cancelled',
+            db.execute(f"""UPDATE requests SET value=json_set(value,'$.status','cancelled',
                 '$.completedAt',?,'$.updatedAt',?,'$.error','The agent restarted.'), updated=?
-                WHERE json_extract(value,'$.status') NOT IN ('completed','failed','cancelled','rejected')""",
-                (now, now, now))
+                WHERE {UNFINISHED}""", (now, now, now))
 
     def current_session(self):
         def read():
@@ -97,17 +102,19 @@ class SessionStore:
         return {'sessions': [dict(row) for row in rows], 'serverTime': time.time()}
 
     def request_page(self, session=None, since=0, before=None):
-        where, args = ['updated>?'], [since]
+        where, args = (['updated>?'], [since]) if since else (['1'], [])
         if session:
             where.append("json_extract(value,'$.sessionId')=?")
             args.append(session)
         if before:
-            where.append("(json_extract(value,'$.startedAt'),id)<(?,?)")
-            args.extend(before)
+            # The first condition alone is one SQLite can look up in the index.
+            where += ["json_extract(value,'$.startedAt')<=?", "(json_extract(value,'$.startedAt'),id)<(?,?)"]
+            args += [before[0], *before]
         # Incremental pages must not drop updates when more than 500 rows changed.
         limit = '' if since else ' LIMIT 501'
         with self.connect() as db:
-            rows = db.execute("SELECT value FROM requests WHERE " + ' AND '.join(where) +
+            # Sorted by their start, the changes would otherwise be looked for along the whole history.
+            rows = db.execute("SELECT value FROM requests " + ('INDEXED BY requests_updated ' if since else '') + 'WHERE ' + ' AND '.join(where) +
                               " ORDER BY json_extract(value,'$.startedAt') DESC,id DESC" + limit, args).fetchall()
         values = [json.loads(row[0]) for row in rows]
         more = not since and len(values) > 500

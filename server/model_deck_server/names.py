@@ -13,6 +13,7 @@ MARKER = ".model-deck.json"  # Written into every verified download.
 RESERVED_FILES = (MARKER, ".ownlight.json")
 BRIDGES = ("/bridge/model-deck/", "/bridge/ownlight/")
 MODELS = ("model-deck/models", "ownlight/models")
+MACHINES = ("model-deck/machines", "ownlight/machines")
 CLI = ("model-deck/cli", "ownlight/cli")
 
 

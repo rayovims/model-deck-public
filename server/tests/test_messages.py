@@ -9,7 +9,8 @@ import httpx
 
 import support
 from support import MODEL, Chunks, sse
-from model_deck_server import anthropic, server as s
+from model_deck_server import anthropic, responses, server as s
+from model_deck_server.images import NOT_SEEN
 from model_deck_server.store import Conflict
 
 
@@ -47,7 +48,7 @@ class TranslationTests(unittest.TestCase):
                            {'type': 'text', 'text': 'and then?'}]},
                    ],
                    'tools': CLAUDE_TOOLS, 'thinking': {'type': 'enabled', 'budget_tokens': 10240}, 'stop_sequences': ['STOP'], 'stream': True}
-        chat = anthropic.chat_request(payload, 1000000, ['low', 'high', 'max'])
+        chat = anthropic.chat_request(payload, 1000000, ['low', 'high', 'max'], vision=True)
         roles = [m['role'] for m in chat['messages']]
         self.assertEqual(roles, ['system', 'user', 'assistant', 'tool', 'user'])
         self.assertEqual(chat['messages'][0]['content'], 'You are Claude Code.')
@@ -109,6 +110,17 @@ class TranslationTests(unittest.TestCase):
             {'role': 'assistant', 'content': calls},
             {'role': 'user', 'content': results + [{'type': 'text', 'text': '<system-reminder>ok</system-reminder>'}]}]}
 
+    def test_the_tools_a_search_loaded_are_named_in_its_answer(self):
+        """Claude Code answers its ToolSearch with references alone. The API writes the definitions there; a local model read an
+        empty answer, as if nothing had been found."""
+        found = [{'type': 'tool_reference', 'tool_name': name} for name in ('mcp__memory__memory_read', 'WebFetch')]
+        turn = [{'role': 'user', 'content': 'Read the note.'},
+                {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'toolu_1', 'name': 'ToolSearch', 'input': {'query': 'note'}}]},
+                {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_1', 'content': found}]}]
+        chat = anthropic.chat_request({'model': MODEL, 'max_tokens': 100, 'messages': turn}, 1000, [])
+        self.assertEqual(chat['messages'][-1], {'role': 'tool', 'tool_call_id': 'toolu_1',
+                                                'content': 'mcp__memory__memory_read is loaded. You can call it now.\n\nWebFetch is loaded. You can call it now.'})
+
     def test_a_vision_model_gets_tool_result_images_in_the_user_message_after_the_results(self):
         chat = anthropic.chat_request(self.read_screenshot_turn('AA', 'BB'), 1000, [], True)
         self.assertEqual([m['role'] for m in chat['messages']], ['user', 'assistant', 'tool', 'tool', 'user'])
@@ -125,25 +137,15 @@ class TranslationTests(unittest.TestCase):
         chat = anthropic.chat_request(payload, 1000, [], True)
         self.assertEqual(chat['messages'][2]['content'], 'Frame 12 of C2964.\n\n[The image is in the next user message.]')
 
-    def test_a_model_without_vision_still_gets_the_image_placeholder(self):
-        chat = anthropic.chat_request(self.read_screenshot_turn('AA'), 1000, [])
-        self.assertEqual([m['role'] for m in chat['messages']], ['user', 'assistant', 'tool', 'user'])
-        self.assertEqual(chat['messages'][2]['content'], '[image]')
+    def test_a_model_without_vision_is_told_it_has_not_seen_a_picture(self):
+        payload = self.read_screenshot_turn('AA')
+        payload['messages'].append({'role': 'user', 'content': [{'type': 'text', 'text': 'And this?'},
+                                                                {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'BB'}}]})
+        chat = anthropic.chat_request(payload, 1000, [])
+        self.assertEqual([m['role'] for m in chat['messages']], ['user', 'assistant', 'tool', 'user', 'user'])
+        self.assertEqual(chat['messages'][2]['content'], NOT_SEEN)
         self.assertEqual(chat['messages'][3]['content'], '<system-reminder>ok</system-reminder>')
-
-    def test_context_reminders_and_an_assistant_prefill_do_not_hide_a_current_screenshot(self):
-        payload = self.read_screenshot_turn('AA')
-        payload['messages'].extend([{'role': 'user', 'content': '<system-reminder>ok</system-reminder>'},
-                                    {'role': 'assistant', 'content': 'The picture shows'}])
-        with self.assertRaisesRegex(Conflict, 'image input'):
-            anthropic.chat_request(payload, 1000, [], vision=False, max_images=0)
-
-    def test_a_text_turn_after_a_screenshot_can_continue_on_a_zero_image_profile(self):
-        payload = self.read_screenshot_turn('AA')
-        payload['messages'].extend([{'role': 'assistant', 'content': 'A red square.'}, {'role': 'user', 'content': 'Continue.'}])
-        chat = anthropic.chat_request(payload, 1000, [], vision=False, max_images=0)
-        self.assertEqual(chat['messages'][2]['content'], '[image]')
-        self.assertEqual(chat['messages'][-1]['content'], 'Continue.')
+        self.assertEqual(chat['messages'][4]['content'], [{'type': 'text', 'text': 'And this?'}, {'type': 'text', 'text': NOT_SEEN}])
 
     def test_past_the_models_image_limit_the_oldest_images_become_text(self):
         chat = anthropic.chat_request(self.read_screenshot_turn('AA', 'BB', 'CC'), 1000, [], True, 2)
@@ -266,6 +268,42 @@ class StreamTests(unittest.TestCase):
         message = events(out)[0][1]['message']
         self.assertEqual((message['type'], message['role'], message['model'], message['stop_reason']), ('message', 'assistant', MODEL, None))
 
+    def test_calls_come_out_whole_however_a_runtime_sends_them(self):
+        """Not every runtime numbers its calls: two whole ones without an index, or both as 0, became one with broken arguments."""
+        def call(number, ident, name, arguments):
+            function = {k: v for k, v in (('name', name), ('arguments', arguments)) if v is not None}
+            return {**({} if number is None else {'index': number}), 'id': ident, 'type': 'function', 'function': function}
+        first, second = '{"cmd":"ls"}', '{"cmd":"pwd"}'
+        two = [('bash', first), ('bash', second)]
+        shapes = {
+            'numbered': ([call(0, 'a', 'bash', ''), call(0, None, None, first), call(1, 'b', 'bash', second)], two),
+            'without a number': ([call(None, 'a', 'bash', first), call(None, 'b', 'bash', second)], two),
+            'without a number or an id': ([call(None, None, 'bash', first), call(None, None, 'bash', second)], two),
+            'all as the first': ([call(0, 'a', 'bash', first), call(0, 'b', 'bash', second)], two),
+            'pieces without a number': ([call(None, 'a', 'bash', ''), call(None, None, None, first[:5]), call(None, None, None, first[5:])], two[:1]),
+            'a new id on every piece': ([call(0, 'a', 'bash', first[:5]), call(0, 'b', None, first[5:])], two[:1]),
+            'the name on every piece': ([call(0, 'a', 'bash', first[:5]), call(0, 'a', 'bash', first[5:])], two[:1]),
+            'the name after the call began': ([call(0, 'a', None, ''), call(0, None, 'bash', first)], two[:1]),
+            'arguments as an object': ([call(0, 'a', 'bash', {'cmd': 'ls'})], [('bash', '{"cmd": "ls"}')]),
+        }
+        for shape, (pieces, expected) in shapes.items():
+            chunks = [{'choices': [{'index': 0, 'delta': {'tool_calls': [piece]}}]} for piece in pieces]
+            chunks.append({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})
+            with self.subTest(shape=shape, client='Claude Code'):
+                out = events(self.feed(anthropic.Stream(MODEL), *chunks))
+                blocks = {d['index']: [d['content_block']['name'], ''] for name, d in out if name == 'content_block_start'}
+                for name, d in out:
+                    if name == 'content_block_delta': blocks[d['index']][1] += d['delta']['partial_json']
+                self.assertEqual([tuple(block) for block in blocks.values()], expected)
+                self.assertEqual([d['delta']['stop_reason'] for name, d in out if name == 'message_delta'], ['tool_use'])
+            with self.subTest(shape=shape, client='Codex'):
+                raw = self.feed(responses.Stream(MODEL, responses.Tools()), *chunks)
+                done = [json.loads(line[6:]) for line in raw.decode().splitlines() if line.startswith('data: ')]
+                self.assertEqual([(e['item']['name'], e['item']['arguments']) for e in done if e['type'] == 'response.output_item.done'], expected)
+        whole = {'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': None, 'tool_calls': [call(None, None, 'bash', {'cmd': 'ls'})]}}]}
+        message = anthropic.message_response(whole, MODEL)
+        self.assertEqual((message['stop_reason'], message['content'][0]['input']), ('tool_use', {'cmd': 'ls'}))
+
     def test_vllm_reasoning_cache_and_tensorfold_timing_reach_claude_code(self):
         timing = {'tokens_per_second': 94.7, 'seconds': 0.127, 'prefill_seconds': 0.345, 'time_to_first_token': 0.346}
         stream = anthropic.Stream(MODEL)
@@ -300,16 +338,90 @@ class StreamTests(unittest.TestCase):
         out = self.feed(stream, {'choices': [{'index': 0, 'delta': {'content': 'x'}, 'finish_reason': 'length'}]})
         self.assertEqual([d for name, d in events(out) if name == 'message_delta'][-1]['delta']['stop_reason'], 'max_tokens')
         stream = anthropic.Stream(MODEL)
-        stream.feed(b'data: {"error":{"message":"The model connection ended. Retry shortly.","code":"upstream_unavailable"}}\n\n')
-        last = events(b''.join(stream.close()))[-1]
+        out = stream.feed(b'data: {"error":{"message":"The model connection ended. Retry shortly.","code":"upstream_unavailable"}}\n\n')
+        last = events(b''.join(out + stream.close()))[-1]
         self.assertEqual(last[0], 'error')
         self.assertEqual(last[1]['error']['type'], 'api_error')
+
+    def test_a_line_that_cannot_be_read_costs_only_itself(self):
+        out = self.feed(anthropic.Stream(MODEL), {'choices': [{'index': 0, 'delta': {'content': 'one '}}]},
+                        b'data: {"choices":[{"index":0,"delta":{"content":"cut o\n\n', b'data:\n\n', b'data: []\n\n', b'data: null\n\n',
+                        b'data: {"choices":[{"index":0,"delta":{"content":"\xff\xfe"}}]}\n\n',
+                        {'choices': [{'index': 0, 'delta': {'content': 'two'}, 'finish_reason': 'stop'}]})
+        self.assertEqual(''.join(d['delta']['text'] for name, d in events(out) if name == 'content_block_delta'), 'one two')
+        self.assertEqual(events(out)[-1][0], 'message_stop')
+
+    def test_a_null_takes_nothing_back_and_ends_nothing(self):
+        """An error of null failed Codex's reply, nulls after the counts left it without any, and a choice of null broke the stream off."""
+        words = {'choices': [{'index': 0, 'delta': {'content': 'one'}, 'finish_reason': 'stop'}], 'error': None}
+        counts = {'choices': [], 'usage': {'prompt_tokens': 9, 'completion_tokens': 3, 'total_tokens': 12, 'prompt_tokens_details': {'cached_tokens': 4}}}
+        nulls = {'choices': [], 'usage': {'prompt_tokens': None, 'completion_tokens': None, 'total_tokens': None, 'prompt_tokens_details': None}}
+        for name, odd in (('a choice', {'choices': [None]}), ('choices', {'choices': 7}), ('a delta', {'choices': [{'delta': 'one'}]}),
+                          ('a call', {'choices': [{'index': 0, 'delta': {'tool_calls': [None]}}]})):
+            with self.subTest(odd=name):
+                out = events(self.feed(anthropic.Stream(MODEL), odd, words, counts, nulls))
+                self.assertEqual((out[-1][0], out[-2][1]['delta']['stop_reason'], out[-2][1]['usage']),
+                                 ('message_stop', 'end_turn', {'input_tokens': 5, 'cache_read_input_tokens': 4, 'output_tokens': 3}))
+                last = events(self.feed(responses.Stream(MODEL, responses.Tools()), odd, words, counts, nulls))[-1][1]
+                self.assertEqual((last['type'], last['response']['output'][0]['content'][0]['text']), ('response.completed', 'one'))
+                usage = last['response']['usage']
+                self.assertEqual((usage['input_tokens'], usage['input_tokens_details']['cached_tokens'], usage['output_tokens']), (9, 4, 3))
+
+    def test_claude_code_hears_of_an_error_once(self):
+        for chunks in (({'error': {'message': 'Out of memory.'}},), ()):
+            stream = anthropic.Stream(MODEL)
+            out = b''.join(event for chunk in sse(*chunks) for event in stream.feed(chunk)) + b''.join(stream.close())
+            self.assertEqual([kind for kind, _ in events(out)], ['error'])
+
+    def test_a_tool_call_with_a_lost_piece_is_never_run(self):
+        """The line that could not be read was left out of the call as well: Claude Code and Codex ran `touch list-final.txt`
+        where the model had written `touch list-2026-12-24-final.txt`."""
+        def piece(arguments, **more):
+            return {'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0, **more, 'function': {'name': 'bash', 'arguments': arguments} if more else {'arguments': arguments}}]}}]}
+        first, last = piece('{"cmd":"touch list-', id='call_a'), piece('-final.txt"}')
+        lost = b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"2026-12-24\n\n'
+        garbled = b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"2026\xff"}}]}}]}\n\n'
+        end = {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}]}
+        text = {'choices': [{'index': 0, 'delta': {'content': 'Now the file.'}}]}
+        for name, chunks in (('its middle', (first, lost, last, end)), ('its middle, in broken UTF-8', (first, garbled, last, end)), ('its beginning', (text, lost, last, end)),
+                             ('its end', (first, last, lost, end)), ('all of it', (text, lost, end)), ('something before it', (lost, first, last, end))):
+            with self.subTest(lost=name, client='Claude Code'):
+                out = events(self.feed(anthropic.Stream(MODEL), *chunks))
+                self.assertEqual((out[-1][0], out[-1][1]['error']['type']), ('error', 'api_error'))  # A passing error: it asks again.
+                self.assertNotIn('message_stop', [kind for kind, _ in out])
+            with self.subTest(lost=name, client='Codex'):
+                out = [data for _, data in events(self.feed(responses.Stream(MODEL, responses.Tools()), *chunks))]
+                self.assertEqual((out[-1]['type'], out[-1]['response']['error']['code']), ('response.failed', 'server_error'))
+                self.assertNotIn('function_call', [e['item']['type'] for e in out if e['type'] == 'response.output_item.done'])
+        empty = events(self.feed(anthropic.Stream(MODEL), first, b'data:\n\n', last, end))  # Nothing was lost with an empty line.
+        self.assertEqual(empty[-1][0], 'message_stop')
+
+    def test_an_error_that_is_only_words_ends_the_reply_with_them(self):
+        out = self.feed(anthropic.Stream(MODEL), {'choices': [{'index': 0, 'delta': {'content': 'one '}}]}, {'error': 'Generation failed'})
+        name, last = events(out)[-1]
+        self.assertEqual((name, last['error']['type'], last['error']['message']), ('error', 'api_error', 'Generation failed'))
 
     def test_keep_alive_comments_become_ping_events(self):
         stream = anthropic.Stream(MODEL)
         out = stream.start() + b''.join(stream.feed(b': processing\n\n'))
         self.assertEqual([name for name, _ in events(out)], ['message_start', 'ping'])
         self.assertNotIn(b': processing', out)
+
+    def test_the_counts_a_runtime_gives_outside_its_usage_reach_claude_code(self):
+        reply = {'choices': [{'index': 0, 'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]}
+        timed = {**reply, 'timings': {'cache_n': 900, 'prompt_n': 100, 'predicted_n': 7}}
+        empty = {'choices': [], 'usage': {'prompt_tokens': None, 'completion_tokens': None, 'total_tokens': None, 'prompt_tokens_details': None}}
+        progress = {'choices': [], 'prompt_progress': {'total': 1000, 'cache': 900, 'processed': 1000}}
+        whole = {'input_tokens': 100, 'cache_read_input_tokens': 900, 'output_tokens': 7}
+        for says, chunks, expected in (('timings', (timed,), whole), ('timings and an empty usage', (timed, empty), whole),
+                                       ('progress', (progress, reply), {**whole, 'output_tokens': 0}), ('nothing', (reply, empty), {'output_tokens': 0})):
+            with self.subTest(says=says):
+                final = [d for name, d in events(self.feed(anthropic.Stream(MODEL), *chunks)) if name == 'message_delta'][-1]
+                self.assertEqual(final['usage'], expected)
+        completion = {'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}], 'timings': timed['timings'], 'usage': empty['usage']}
+        self.assertEqual(anthropic.message_response(completion, MODEL)['usage'], whole)
+        del completion['timings']
+        self.assertEqual(anthropic.message_response(completion, MODEL)['usage'], {'input_tokens': 0, 'output_tokens': 0})
 
     def test_usage_without_choices_is_kept(self):
         stream = anthropic.Stream(MODEL)
@@ -390,26 +502,87 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat['max_tokens'], 1024)
         self.assertFalse(s.RT.requests)
 
-    async def test_a_zero_image_profile_refuses_current_pictures_before_inference(self):
+    async def test_a_keep_alive_never_lands_inside_a_line(self):
+        """A runtime that stalled in the middle of an event got one there, which broke the event: a piece of a tool call was lost."""
+        arguments = '{"cmd":"touch list-2026-12-24-final.txt"}'
+        call = {'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0, 'id': 'call_a', 'function': {'name': 'bash', 'arguments': arguments}}]}}]}
+        reply = b''.join(sse(call, {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}]}, b'data: [DONE]\n\n'))
+        for newline in (b'\n', b'\r\n'):
+            sent = reply.replace(b'\n', newline)
+            cuts = [0, sent.index(b'2026'), sent.index(newline) + len(newline), sent.index(b'"finish_reason'), len(sent)]
+            self.chunks = [sent[a:b] for a, b in zip(cuts, cuts[1:])]
+            for path, body in (('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'go'}]}),
+                               ('/v1/messages', {'max_tokens': 100, 'messages': [{'role': 'user', 'content': 'go'}]}),
+                               ('/v1/responses', {'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'go'}]}]})):
+                with self.subTest(path=path, newline=newline), patch.multiple(s, KEEPALIVE_SECONDS=.001, COUNT_SECONDS=.001):
+                    # A client that asks for progress frames gets the runtime's bytes as they come.
+                    raw = (await self.lan.post(path, json={'model': MODEL, 'stream': True, **body}, headers={'x-model-deck-progress': '1'})).content
+                    self.assertTrue(b': processing\n\n' in raw or b'event: ping' in raw, raw)
+                    got = [data for _, data in events(raw.replace(b'data: [DONE]', b''))]
+                    if path == '/v1/chat/completions':
+                        self.assertEqual([c['function']['arguments'] for e in got for c in e['choices'][0]['delta'].get('tool_calls', [])], [arguments])
+                    elif path == '/v1/messages':
+                        self.assertEqual([e['delta']['partial_json'] for e in got if e['type'] == 'content_block_delta'], [arguments])
+                    else:
+                        self.assertEqual([e['item']['arguments'] for e in got if e['type'] == 'response.output_item.done'], [arguments])
+
+    async def test_a_reply_that_lost_a_piece_of_a_call_ends_there(self):
+        """The runtime is let go and the history says the request failed, whatever it goes on to write."""
+        closed = []
+
+        class Writing(Chunks):
+            async def __aiter__(self):
+                for part in self.parts: yield part
+                await asyncio.sleep(60)
+            async def aclose(self): closed.append(True)
+        lost = sse({'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0, 'id': 'call_a', 'function': {'name': 'bash', 'arguments': '{"cmd":"touch list-'}}]}}]},
+                   b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"2026-12-24\n\n')
+
+        def upstream(req):
+            if req.url.path == '/v1/chat/completions': return httpx.Response(200, stream=Writing(lost), headers={'content-type': 'text/event-stream'})
+            return httpx.Response(200, json={'data': [{'id': MODEL, 'status': {'value': 'loaded'}}]})
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        for path, body, last in (('/v1/messages', {'max_tokens': 100, 'messages': [{'role': 'user', 'content': 'go'}]}, 'error'),
+                                 ('/v1/responses', {'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'go'}]}]}, 'response.failed')):
+            with self.subTest(path=path):
+                closed.clear()
+                r = await asyncio.wait_for(self.lan.post(path, json={'model': MODEL, 'stream': True, **body}), 5)
+                self.assertEqual((events(r.content)[-1][0], closed), (last, [True]))
+                self.assertEqual(list(s.deck_runtime().traces.values())[-1].data['status'], 'failed')
+                self.assertFalse(s.RT.requests)
+
+    async def test_on_every_route_a_model_that_sees_gets_its_pictures_and_a_blind_one_a_note(self):
         deck = s.deck_runtime()
-        row = {'id': MODEL, 'engine': 'mlx', 'profile': s.PROFILES[MODEL], 'maxImages': 0, 'capabilities': {'tools': True}}
-        nested = TranslationTests.read_screenshot_turn('AA')
-        nested['messages'].append({'role': 'system', 'content': 'Tool complete.'})
-        image = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'AA'}}
-        direct = {'model': MODEL, 'max_tokens': 16, 'messages': [{'role': 'user', 'content': [image]}]}
-        for vision in (False, True):
-            row['capabilities']['vision'] = vision
-            deck.db.put('profiles', MODEL, row)
-            for body in (nested, direct):
-                for path, stream in (('/v1/messages', True), ('/v1/messages', False), ('/v1/messages/count_tokens', False)):
-                    with self.subTest(vision=vision, path=path, stream=stream, nested=body is nested):
-                        r = await self.lan.post(path, json={**body, 'stream': stream})
-                        self.assertEqual(r.status_code, 400)
-                        self.assertEqual(r.json()['error']['type'], 'invalid_request_error')
-                        self.assertIn('image input', r.json()['error']['message'])
-        self.assertFalse(self.sent)
+        self.chunks = sse({'choices': [{'index': 0, 'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]}, b'data: [DONE]\n\n')
+        url = 'data:image/png;base64,AA'
+        shown = {'type': 'input_image', 'image_url': url}
+        turns = (('/v1/messages', TranslationTests.read_screenshot_turn('AA')),
+                 ('/v1/messages', {'max_tokens': 16, 'messages': [{'role': 'user', 'content': [
+                     {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'AA'}}]}]}),
+                 ('/v1/chat/completions', {'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': 'Look.'}, {'type': 'image_url', 'image_url': {'url': url}}]}]}),
+                 ('/v1/responses', {'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'Look.'}, shown]}]}),
+                 ('/v1/responses', {'input': [{'type': 'function_call', 'call_id': '1', 'name': 'view_image', 'arguments': '{}'},
+                                              {'type': 'function_call_output', 'call_id': '1', 'output': [shown]}]}))
+        # A limit of 0 beside vision is how a row was written, and some rows say vision only at their top level.
+        for sees, says in ((True, {'maxImages': 0, 'capabilities': {'vision': True}}), (True, {'vision': True, 'capabilities': {'tools': True}}),
+                           (False, {'maxImages': 0, 'vision': False, 'capabilities': {'tools': True}}), (False, {'maxImages': 4, 'capabilities': {'vision': False}})):
+            deck.db.put('profiles', MODEL, {'id': MODEL, 'engine': 'llama.cpp', 'profile': s.PROFILES[MODEL], **says})
+            for path, body in turns:
+                with self.subTest(says=says, path=path, body=list(body)):
+                    r = await self.lan.post(path, json={'model': MODEL, 'stream': True, **body})
+                    self.assertEqual(r.status_code, 200, r.text)
+                    sent = json.dumps(self.sent[-1]['messages'])
+                    self.assertEqual((sent.count(url), sent.count(NOT_SEEN)), (1, 0) if sees else (0, 1), sent)
         self.assertFalse(s.RT.requests)
-        self.assertFalse(deck.traces)
+
+    async def test_a_chat_body_without_readable_messages_still_reaches_the_runtime(self):
+        self.chunks = [b'data: [DONE]\n\n']
+        for messages in (None, 'hi', ['hi'], [{'role': 'user', 'content': ['hi', None]}]):
+            with self.subTest(messages=messages):
+                r = await self.lan.post('/v1/chat/completions', json={'model': MODEL, 'stream': True, 'messages': messages})
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(self.sent[-1]['messages'], messages)
 
     async def test_a_hand_configured_vision_profile_passes_the_screenshot_to_the_runtime(self):
         deck = s.deck_runtime()
@@ -509,6 +682,45 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.rejection(400, b'{"error":{"message":"Bad file C:\\\\Users\\\\owner\\\\m.gguf or /srv/x/y"}}'),
                          'The model rejected the request: Bad file [path] or [path]')
         self.assertEqual(s.rejection(400, b'not json'), s.REJECTED)
+        for body in ({'object': 'error', 'message': 'Too many tokens.', 'code': 400}, {'detail': 'Too many tokens.'}):  # SGLang's and FastAPI's.
+            self.assertEqual(s.rejection(400, json.dumps(body).encode()), 'The model rejected the request: Too many tokens.')
+        for body in ([], {}, {'error': None}, {'error': 'Words of its own.'}, {'error': {'code': 400}}, {'detail': [{'msg': 'x'}]}):
+            self.assertEqual(s.rejection(400, json.dumps(body).encode()), s.REJECTED)
+
+    async def test_a_prompt_that_is_too_long_is_said_in_words_claude_code_compacts_for(self):
+        """It does not know oMLX's words for it, and after those every turn of the conversation failed."""
+        words, sent = 'Prompt too long: 140000 tokens exceeds max context window of 131072 tokens', []
+
+        def upstream(req):
+            if req.url.path != '/v1/chat/completions':
+                return httpx.Response(200, json={'data': [{'id': MODEL, 'status': {'value': 'loaded'}}]})
+            sent.append(json.loads(req.content))
+            return httpx.Response(400, json={'object': 'error', 'message': words, 'code': 400})
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        for stream in (True, False):
+            r = await self.lan.post('/v1/messages', json={'model': MODEL, 'max_tokens': 100, 'stream': stream, 'messages': [{'role': 'user', 'content': 'hi'}]})
+            error = events(r.content)[-1][1]['error'] if stream else r.json()['error']
+            with self.subTest(stream=stream):
+                self.assertEqual(error['message'], 'Prompt is too long. The model rejected the request: ' + words)
+        self.assertEqual(len(sent), 2)  # Its limit was not what did not fit.
+
+    async def test_a_limit_that_does_not_fit_beside_the_prompt_is_left_out_of_a_whole_reply_too(self):
+        sent = []
+
+        def upstream(req):
+            if req.url.path != '/v1/chat/completions':
+                return httpx.Response(200, json={'data': [{'id': MODEL, 'status': {'value': 'loaded'}}]})
+            sent.append(json.loads(req.content))
+            if 'max_tokens' in sent[-1]:
+                return httpx.Response(400, json={'error': {'message': "This model's maximum context length is 60000 tokens. However, you requested 32000 output "
+                                                                      'tokens and your prompt contains 47484 input tokens.', 'code': 400}})
+            return httpx.Response(200, json={'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]})
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        r = await self.lan.post('/v1/messages', json={'model': MODEL, 'max_tokens': 32000, 'messages': [{'role': 'user', 'content': 'hi'}]})
+        self.assertEqual((r.status_code, r.json()['content']), (200, [{'type': 'text', 'text': 'ok'}]))
+        self.assertEqual([row.get('max_tokens') for row in sent], [32000, None])
 
     async def test_a_refused_stream_ends_with_the_reason_and_a_5xx_stays_generic(self):
         for status, message, expected in ((400, 'Unexpected reasoning effort high. Supported types are low.',
@@ -527,6 +739,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             last = events(r.content)[-1]
             with self.subTest(status=status):
                 self.assertEqual((last[0], last[1]['error']['message']), ('error', expected))
+                # Claude Code sends the request again after the second type.
+                self.assertEqual(last[1]['error']['type'], {400: 'invalid_request_error', 500: 'api_error'}[status])
                 self.assertNotIn('private runtime stack', r.text)
 
     async def test_every_messages_turn_passes_residency_before_the_model_like_other_requests(self):
@@ -576,7 +790,7 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
                          (409, 'resource_locked', 'Model residency requires the machine to itself.'))
         refusal.assert_awaited_once()
         self.assertFalse(self.sent)  # Nothing reached the model.
-        self.assertEqual([t.data['status'] for t in deck.traces.values()], ['cancelled'])
+        self.assertEqual([t.data['status'] for t in deck.traces.values()], ['failed'])
         self.assertFalse(s.RT.requests)
         self.assertEqual([(lane['id'], lane['activeRequests']) for lane in s.lane_state()], [('head', 0)])
 
@@ -585,9 +799,34 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(r.json(), {'input_tokens': 14})
 
+    async def test_token_counting_takes_a_request_as_claude_code_sends_it(self):
+        def upstream(req):
+            if req.url.path.endswith('/v1/models'):
+                return httpx.Response(200, json={'data': [{'id': MODEL, 'status': {'value': 'loaded'}}]})
+            return httpx.Response(404, text='404 page not found')  # What llama-swap says to /tokenize.
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        s.deck_runtime().db.put('profiles', MODEL, {'id': MODEL, 'engine': 'vllm', 'profile': s.PROFILES[MODEL], 'vision': True, 'capabilities': {'tools': True}})
+
+        async def count(**request):
+            r = await self.lan.post('/v1/messages/count_tokens?beta=true', json={'model': MODEL, **request})
+            self.assertEqual(r.status_code, 200, r.text)
+            return r.json()['input_tokens']
+        hello = [{'role': 'user', 'content': 'hi'}]
+        alone = await count(messages=hello)  # Without max_tokens, which Anthropic's count does not have.
+        self.assertLess(alone, 30)
+        tools = [{'name': f'tool_{n}', 'description': 'Reads a file and returns its lines. ' * 20, 'input_schema': {'type': 'object'}} for n in range(10)]
+        self.assertGreater(await count(messages=hello, tools=tools), 1700)
+        self.assertGreater(await count(messages=hello, system='Be brief. ' * 400), alone + 900)
+        picture = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'A' * 400_000}}
+        self.assertTrue(500 < await count(messages=[{'role': 'user', 'content': [picture]}]) < 5000)
+        shot = {'type': 'tool_result', 'tool_use_id': '1', 'content': [picture]}
+        self.assertTrue(1000 < await count(messages=[{'role': 'user', 'content': [shot, picture]}]) < 10000)
+
     async def test_an_unknown_model_is_an_anthropic_error(self):
         r = await self.lan.post('/v1/messages', json={'model': 'nope', 'max_tokens': 100, 'messages': []})
         self.assertEqual(r.status_code, 400)
         body = r.json()
         self.assertEqual((body['type'], body['error']['type']), ('error', 'invalid_request_error'))
         self.assertFalse(self.sent)
+        self.assertEqual([row['status'] for row in s.deck_runtime().db.all('requests', 10)], ['rejected'])  # As on the other two protocols.

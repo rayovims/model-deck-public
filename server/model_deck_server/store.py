@@ -82,6 +82,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS model_added (
               model TEXT PRIMARY KEY, at INTEGER, source TEXT);
             """)
+            # Whether the model had answered when its time was taken. Rows by a server before 2.3.13 say nothing.
+            if 'answered' not in [r['name'] for r in c.execute('PRAGMA table_info(load_times)')]:
+                c.execute('ALTER TABLE load_times ADD COLUMN answered INTEGER')
             c.execute('PRAGMA optimize')
 
     def connect(self):
@@ -126,18 +129,22 @@ class Store:
         if self.setting('quarantine') == '1':
             raise Conflict('Cleanup needs attention. Model changes remain locked until recovery succeeds.')
 
-    def record_load(self, model, seconds, now=None):
+    def record_load(self, model, seconds, now=None, answered=True):
         now = int(time.time()) if now is None else now
-        self.execute('INSERT INTO load_times(model,seconds,at) VALUES(?,?,?)', (model, max(1, int(seconds)), now))
+        self.execute('INSERT INTO load_times(model,seconds,at,answered) VALUES(?,?,?,?)', (model, max(1, int(seconds)), now, int(answered)))
         self.load_times.pop(model, None)
 
-    def typical_load_seconds(self, model):
-        """Median of the last five measured loads for this model, or None when nothing was measured yet."""
+    def typical_load_seconds(self, model, believable=0):
+        """Median of the last five loads that ended with the model's answer. Until there is one, the longest of the last
+        five others that took at least believable seconds: those were timed until the runtime's check passed, which can be
+        long before the weights are read. None when nothing was measured."""
         kept = self.load_times.get(model)
         if kept and time.monotonic() - kept[0] < LOAD_TIMES_SECONDS:
             return kept[1]
-        rows = self.query('SELECT seconds FROM load_times WHERE model=? ORDER BY id DESC LIMIT 5', (model,))
-        typical = int(round(statistics.median(r['seconds'] for r in rows))) if rows else None
+        rows = self.query('SELECT seconds FROM load_times WHERE model=? AND answered=1 ORDER BY id DESC LIMIT 5', (model,))
+        if rows: typical = int(round(statistics.median(r['seconds'] for r in rows)))
+        else: typical = max((r['seconds'] for r in self.query('SELECT seconds FROM load_times WHERE model=? ORDER BY id DESC LIMIT 5', (model,))
+                             if r['seconds'] >= believable), default=None)
         self.load_times[model] = (time.monotonic(), typical)
         return typical
 

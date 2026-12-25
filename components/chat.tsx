@@ -72,12 +72,14 @@ import {
 import { LinkedText, ToolActivity } from './chat-tools';
 import { Markdown } from './markdown';
 import { prepareImage } from '@/lib/chat-media';
-import { deckApi, elapsed, labelStatus, rate, tokens } from '@/lib/deck-api';
+import { deckApi, elapsed, labelStatus, tokens } from '@/lib/deck-api';
 import {
   contextUse,
   generationRate,
   outputTokens,
   percent,
+  promptRate,
+  promptSpeed,
 } from '@/lib/live-metrics';
 import {
   fleet,
@@ -414,6 +416,7 @@ function ChatInstrument({
               : waitingReadout('tokens per second', null);
   const helper = trace && readout.bar ? progressHelper(trace) : null;
   const rateTrace = trace ?? restingReply;
+  const prefill = promptSpeed(rateTrace);
   const several = hosts.length > 1;
   const gpu = listed(
     online,
@@ -509,9 +512,7 @@ function ChatInstrument({
               value={
                 rateTrace?.promptTokens != null
                   ? `${tokens(rateTrace.promptTokens)} tokens` +
-                    (rateTrace.promptTps != null
-                      ? ` at ${rate(rateTrace.promptTps)}`
-                      : '')
+                    (prefill ? ` at ${promptRate(rateTrace)}` : '')
                   : '—'
               }
             />
@@ -583,7 +584,8 @@ function ChatInstrument({
             <span>
               Prompt
               <RateFigure
-                value={rateTrace?.promptTps}
+                value={prefill?.value}
+                atLeast={prefill?.atLeast}
                 unit="tok/s"
                 size="row"
               />

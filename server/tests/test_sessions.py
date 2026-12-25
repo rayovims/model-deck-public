@@ -1,8 +1,15 @@
+import asyncio
+import contextlib
 import json
+import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import support
+from support import s, MODEL
+from model_deck_server import state
 from model_deck_server.state import DeckStore, Trace
 import test_deck as fixture
 
@@ -105,6 +112,35 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(self.db.request_page(session, since=0.5)['requests']), 1005)
         self.assertFalse(self.db.all('request_details'))
 
+    def test_a_longer_history_costs_the_newest_page_and_a_restart_no_more(self):
+        def fill(first, last):
+            with self.db.connect() as db:
+                db.executemany('INSERT INTO requests VALUES(?,?,?)', ((f'{n:024x}', json.dumps(dict(
+                    id=f'{n:024x}', sessionId='s', startedAt=n, status='completed', completedAt=n + 1)), n + 1) for n in range(first, last)))
+
+        def steps(read):
+            taken, connect = [], self.db.connect
+
+            @contextlib.contextmanager
+            def counted():
+                with connect() as db:
+                    db.set_progress_handler(lambda: taken.append(1), 100)
+                    yield db
+            with patch.object(self.db, 'connect', counted): read()
+            return len(taken)
+        def costs(rows):
+            reads = {'newest page': self.db.request_page, 'next page': lambda: self.db.request_page(before=(550.0, f'{550:024x}')),
+                     'changes': lambda: self.db.request_page(since=rows - 5), "one session's changes": lambda: self.db.request_page('s', since=rows - 5),
+                     'restart': self.db.recover_requests}
+            return {name: steps(read) for name, read in reads.items()}
+        fill(0, 600)
+        short = costs(600)
+        fill(600, 12000)
+        long = costs(12000)
+        for name in long:
+            with self.subTest(name): self.assertLess(long[name], 2 * short[name] + 10, (short, long))
+        self.assertEqual([r['startedAt'] for r in self.db.request_page()['requests'][:2]], [11999, 11998])
+
     def test_restart_recovers_active_rows_beyond_recent_page(self):
         session = self.db.current_session()
         with self.db.connect() as db:
@@ -121,6 +157,63 @@ class SessionTests(unittest.TestCase):
 class SessionApiTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = fixture.DeckGuardTests.asyncSetUp
     asyncTearDown = fixture.DeckGuardTests.asyncTearDown
+
+    async def test_the_history_is_read_beside_the_event_loop_and_once_for_overlapping_polls(self):
+        """An open Developer page held up every client for seconds while a model loaded from the server's own disk."""
+        base, db, used = '/bridge/model-deck/', self.deck.db, []
+        totals, page, reading, finish = db.sessions, db.request_page, threading.Event(), threading.Event()
+
+        def slow_totals():
+            used.append(threading.get_ident())
+            rows = totals()
+            reading.set()
+            finish.wait(2)
+            return rows
+
+        def noted_page(*args):
+            used.append(threading.get_ident())
+            return page(*args)
+        with patch.object(db, 'sessions', slow_totals), patch.object(db, 'request_page', noted_page):
+            polls = [asyncio.create_task(self.client.get(base + 'sessions')) for _ in range(3)]
+            await asyncio.to_thread(reading.wait, 5)
+            new = (await self.client.post(base + 'sessions', json={})).json()['id']  # Answered while the history is read.
+            later = asyncio.create_task(self.client.get(base + 'sessions'))
+            await asyncio.sleep(.05)
+            finish.set()
+            self.assertEqual({poll.status_code for poll in await asyncio.gather(*polls)}, {200})
+            self.assertEqual((await later).json()['sessions'][0]['id'], new)
+            self.assertEqual(len(used), 2)  # The new session is not looked for in a reading begun before it.
+            self.assertEqual((await self.client.get(base + 'requests')).status_code, 200)
+        self.assertEqual(len(used), 3)
+        self.assertNotIn(threading.get_ident(), used)
+
+    async def test_neither_a_reply_nor_a_look_at_its_records_waits_for_the_disk_in_the_event_loop(self):
+        """Each save of a running request made the disk write everything out ten times, three times a second, and every
+        reply waited for it."""
+        base, db, ident, used, real = '/bridge/model-deck/', self.deck.db, 'c' * 24, [], sqlite3.connect
+        said = 'data: {"choices":[{"index":0,"delta":{"content":"word "}}],"usage":{"prompt_tokens":5,"completion_tokens":%d}}\n\n'
+        for path in ('requests', 'usage'): await self.client.get(base + path)  # The small tables stay in memory from here on.
+
+        def noted(*args, **kwargs):
+            used.append(threading.get_ident())
+            return real(*args, **kwargs)
+        with patch.object(state.sqlite3, 'connect', noted):
+            self.deck.trace_start(ident, MODEL, 'personal', False)
+            s.deck_observe(ident, request_info=('/v1/chat/completions', {'stream': True}, s.LLAMA))
+            for n in range(1, 4):
+                s.deck_observe(ident, chunk=(said % n).encode())
+                self.deck.traces[ident].save(force=True)
+                row = (await self.client.get(base + 'requests')).json()['requests'][0]
+                self.assertEqual((row['status'], row['completionTokens']), ('generating', n))  # Never an older state than the newest.
+            detail = (await self.client.get(base + 'requests/' + ident)).json()
+            self.assertEqual(detail['details']['rounds'][0]['response']['choices'][0]['message']['content'], 'word word word ')
+            self.deck.trace_finish(ident, True)
+            self.assertEqual((await self.client.get(base + 'sessions')).json()['sessions'][0]['outputTokens'], 3)
+            self.assertEqual((await self.client.get(base + 'usage')).json()['periods']['all']['outputTokens'], 3)
+            await asyncio.to_thread(db.average_rates)
+        self.assertGreater(len(used), 5)
+        self.assertNotIn(threading.get_ident(), used)
+        self.assertEqual(db.get('requests', ident)['status'], 'completed')
 
     async def test_scoped_sessions_and_clear_do_not_restore_inflight_or_delete_chats(self):
         base = '/bridge/model-deck/'

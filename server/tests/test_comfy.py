@@ -5,11 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import support
-from support import s, PC
+from support import s, MODEL, PC
 from model_deck_server.comfy_models import LTX_NODES, catalog, ltx_graph
 from model_deck_server.comfy import Comfy, checkpoint_graph, parameters, settings
 from model_deck_server.config import ConfigError
@@ -132,6 +132,69 @@ class ComfyTests(unittest.IsolatedAsyncioTestCase):
         await self.comfy.refuse("head")
         self.deck.command.assert_not_awaited()
         self.offline = True
+        with self.assertRaises(Conflict):
+            await self.comfy.refuse(PC["id"])
+
+    async def test_a_loaded_model_does_not_wait_for_a_port_that_never_answers(self):
+        """A Windows PC drops what is sent to a closed port, so every request to its model waited the 3 seconds a probe has."""
+        answered, queue = asyncio.Event(), []
+
+        async def silent(request):
+            if request.url.host != "silent.invalid":
+                return self.answer(request)
+            await answered.wait()
+            if not queue:
+                raise httpx.ConnectTimeout("fixture")
+            return httpx.Response(200, json={"system": {}, "devices": [], "queue_running": queue, "queue_pending": []})
+        await self.client.aclose()
+        self.client = s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(silent))
+        port = {"id": "head-8188", "machine": "head", "name": "ComfyUI port 8188", "url": "http://silent.invalid:8188", "workflows": []}
+        self.comfy.instances[port["id"]] = port
+        self.comfy.rows[port["id"]] = {"id": port["id"], "machine": "head", "online": False}
+        with patch.object(s, "running", AsyncMock(return_value=[MODEL])):
+            for _ in range(2):
+                ident, _ = await asyncio.wait_for(s.enter_request(MODEL), 1)
+                await s.finish_request(ident)
+            queue.append([0, "prompt", {}, {}, []])  # ComfyUI starts and is given work.
+            answered.set()
+            while self.comfy.asking:
+                await asyncio.sleep(0)
+            with self.assertRaisesRegex(Conflict, "ComfyUI has running or queued work"):
+                await s.enter_request(MODEL, wait=False)
+
+    async def test_a_model_unloaded_during_a_slow_probe_is_loaded_as_any_other(self):
+        """A ComfyUI that answered last time is waited for, up to 3 seconds. A model that went meanwhile was still taken for a
+        loaded one, so its load skipped the memory check, left Ollama's models in memory and showed no loading."""
+        asked, answered, loaded = asyncio.Event(), asyncio.Event(), [MODEL]
+
+        async def slow(request):
+            asked.set()
+            await answered.wait()
+            return self.answer(request)
+
+        async def running(ready=False, lane=None): return list(loaded)
+        await self.deck.close()
+        support.configure(Path(self.tmp.name), resident=True)  # Both Sparks, which this model runs across.
+        await self.client.aclose()
+        self.client = s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(slow))
+        self.deck = s.deck_runtime()
+        self.deck.comfy = self.comfy = Comfy(self.deck, [])
+        port = {"id": "head-8188", "machine": "head", "name": "ComfyUI port 8188", "url": "http://slow.invalid:8188", "workflows": []}
+        self.comfy.instances = {port["id"]: port}
+        self.comfy.rows = {port["id"]: {"id": port["id"], "machine": "head", "online": True}}
+        with patch.object(s, "running", running), patch.object(s, "clear_other_domain", AsyncMock()) as cleared:
+            entering = asyncio.create_task(s.enter_request(MODEL))
+            await asyncio.wait_for(asked.wait(), 1)
+            loaded.clear()
+            answered.set()
+            ident, _ = await asyncio.wait_for(entering, 1)
+            self.assertTrue(s.RT.requests[ident]["cold"])
+            cleared.assert_awaited_once_with("llama")
+            await s.finish_request(ident)
+
+    async def test_a_load_waits_for_every_port(self):
+        self.comfy.rows["fixture-comfy"] = {"id": "fixture-comfy", "machine": PC["id"], "online": False}
+        self.queue = [[0, "prompt", {}, {}, []]]
         with self.assertRaises(Conflict):
             await self.comfy.refuse(PC["id"])
 

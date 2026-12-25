@@ -17,7 +17,7 @@ class DesktopChatTests(unittest.IsolatedAsyncioTestCase):
         models=await s.catalog()
         model=next(m for m in models if m['id']==MODEL)
         model={**model,'status':'unloaded'}
-        operation={'id':'load-op','kind':'load','model':MODEL,'status':'running','error':None}
+        operation={'id':'load-op','kind':'load','model':MODEL,'status':'running','startedAt':1798000000.0,'error':None}
         deck.operations['load-op']=operation
         async def read():
             with patch.object(s,'catalog',AsyncMock(return_value=[model])):
@@ -168,6 +168,21 @@ class DesktopChatTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(trace.capture)
                 self.assertEqual(trace.data['promptProgress']['processed'], 6144)
         self.assertFalse(deck.db.all('request_details'))
+
+    async def test_progress_reaches_any_client_that_asks_and_no_other(self):
+        """Ownlight's metering sits in front of the chat-completions agents and asks for the frames on their behalf."""
+        deck = s.deck_runtime()
+        self.chunks = sse({'choices': [], 'prompt_progress': dict(total=8192, processed=6144, cache=4096, time_ms=500)},
+                          {'choices': [{'delta': {'content': 'hi'}, 'finish_reason': 'stop'}]}, b'data: [DONE]\n\n')
+        with patch.object(deck, 'engine', return_value='llama.cpp'), patch.object(deck, 'ensure_resident', AsyncMock()), patch.object(s, 'clear_other_domain', AsyncMock()):
+            for headers, asked in (({'X-Ownlight-Progress': '1'}, True), ({'X-Model-Deck-Progress': '1'}, True), ({}, False), ({'X-Ownlight-Progress': '0'}, False)):
+                response = await self.lan.post('/v1/chat/completions', headers=headers,
+                                               json={'model': MODEL, 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]})
+                frames = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: {')]
+                self.assertEqual([f['prompt_progress'] for f in frames if 'prompt_progress' in f],
+                                 [dict(total=8192, processed=6144, cache=4096, time_ms=500)] if asked else [], headers)
+                self.assertEqual([f['choices'][0]['delta'] for f in frames if f['choices']], [{'content': 'hi'}])
+                self.assertEqual(deck.traces[response.headers['x-ownlight-request']].data['promptProgress']['processed'], 6144)
 
     async def test_an_ephemeral_stream_keeps_a_row_without_its_words_and_counts_tokens(self):
         prompt = 'DESKTOP-PRIVATE-PROMPT'

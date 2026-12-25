@@ -70,6 +70,7 @@ import { activeStatus, bytes, deckApi, elapsed } from '@/lib/deck-api';
 import {
   fleet as readFleet,
   laneFor,
+  loadShare,
   machineLabel,
   modelMachine,
   modelMachineIds,
@@ -105,14 +106,19 @@ function signInPath() {
   );
 }
 
-// A two-machine model is listed once, under its group, not under each member.
+// A model on a whole group is listed once, under the group and not its members.
 function loadedModels(state: DeckState, known: Fleet, machines: string[]) {
+  const group = known.groups.find(
+    (g) =>
+      g.members.length > machines.length &&
+      machines.every((id) => g.members.includes(id)),
+  );
   return state.models.filter((m) => {
     const ids = modelMachineIds(m, known);
     return (
       state.running.includes(m.id) &&
-      ids.length === machines.length &&
-      machines.every((id) => ids.includes(id))
+      machines.every((id) => ids.includes(id)) &&
+      !group?.members.every((id) => ids.includes(id))
     );
   });
 }
@@ -270,7 +276,7 @@ function LoadStrip({
   known: Fleet;
 }) {
   const model = state.models.find((m) => m.id === loading.model);
-  const estimated = loading.typicalSeconds > 0;
+  const share = loadShare(loading);
   return (
     <div className="load-banner">
       <p className="load-banner-title">
@@ -282,14 +288,11 @@ function LoadStrip({
       </p>
       <p className="load-banner-time">
         {elapsed(loading.elapsedSeconds * 1000)} elapsed
-        {estimated && ', estimated ' + elapsed(loading.typicalSeconds * 1000)}
+        {!!loading.typicalSeconds &&
+          ', estimated ' + elapsed(loading.typicalSeconds * 1000)}
       </p>
       <Meter
-        value={
-          estimated && Number.isFinite(loading.fraction)
-            ? Math.min(100, loading.fraction * 100)
-            : null
-        }
+        value={share === null ? null : Math.min(100, share * 100)}
         label="Estimated model loading progress"
       />
     </div>

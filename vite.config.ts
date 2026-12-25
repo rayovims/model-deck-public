@@ -33,5 +33,9 @@ export default defineConfig({
   server: isCodexSeatbeltSandbox
     ? { watch: { useFsEvents: false, usePolling: true } }
     : undefined,
+  // Minifying inlines vinext's followHostSignal, so its abort listener holds
+  // the request it was written to release. Node then never frees an API
+  // request, and the container runs out of memory within an hour or so.
+  environments: { rsc: { build: { minify: false } } },
   plugins: [vinext(), loopbackPeer],
 });

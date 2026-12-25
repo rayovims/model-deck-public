@@ -227,8 +227,8 @@ function CostPanel({
         }
       />
       <p className="usage-note">
-        GPU readings from nvidia-smi. The rest of each machine isn’t measured,
-        so a wall meter reads higher.
+        Each machine’s own GPU reading, added up. The rest of the machine isn’t
+        measured, so a wall meter reads higher.
       </p>
     </InstrumentPanel>
   );
@@ -259,6 +259,10 @@ function Totals({
       )}
       <InstrumentRow title="Written" value={count(figures.outputTokens)} />
       <InstrumentRow title="Requests" value={count(figures.requests)} />
+      <InstrumentRow
+        title="Average reading speed"
+        value={rate(figures.promptTps)}
+      />
       <InstrumentRow
         title="Average writing speed"
         value={rate(figures.decodeTps)}

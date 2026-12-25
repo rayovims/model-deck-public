@@ -15,7 +15,7 @@ import {
 import { Busy, Choice, EmptyView, ErrorBox, useRemote } from './deck-controls';
 import { StateMark, type StateForm } from './instruments';
 import { bytes, deckApi } from '@/lib/deck-api';
-import { fleet, laneHeld, machineLabel } from '@/lib/machines';
+import { fleet, laneHeld, machineLabel, reloadCost } from '@/lib/machines';
 import type {
   DeckState,
   Disk,
@@ -62,6 +62,10 @@ export function StoragePanel({
   // Deletion waits only while this machine loads or unloads a model;
   // requests here or elsewhere never block it.
   const locked = state.locked || laneHeld(state, [destination]);
+  // Only removing a profile with the files restarts a model runtime.
+  const cost = preview?.profiles.length
+    ? reloadCost(state, preview.destination, known, preview.profiles)
+    : null;
   const items = (
     storage.data?.items.filter(
       (item) =>
@@ -115,6 +119,7 @@ export function StoragePanel({
     try {
       const result = await deckApi<Operation>('storage/delete', 'POST', {
         token: preview.token,
+        ...(cost ? { unloads: cost.unloads } : {}),
       });
       setOperation(result.id);
       setPreview(null);
@@ -318,8 +323,11 @@ export function StoragePanel({
                 </>
               )}
               <p>
-                Copies on other machines stay available. Loaded models will be
-                unloaded before deletion.
+                Copies on other machines stay available.{' '}
+                {cost
+                  ? cost.text
+                  : !state.residentModels &&
+                    'Loaded models will be unloaded before deletion.'}
               </p>
             </div>
           )}
@@ -331,7 +339,11 @@ export function StoragePanel({
               disabled={busy || locked}
               onClick={() => void remove()}
             >
-              {busy ? 'Starting…' : 'Delete model copy'}
+              {busy
+                ? 'Starting…'
+                : cost
+                  ? `Unload ${cost.count} and delete`
+                  : 'Delete model copy'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

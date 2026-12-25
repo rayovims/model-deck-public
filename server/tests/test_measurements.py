@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import support
 from model_deck_server import state
-from model_deck_server.prefill import CacheScale, PrefillProgress
+from model_deck_server.prefill import CacheScale, PrefillProgress, reported_timings
 from model_deck_server.state import DeckStore, Trace
 
 
@@ -79,6 +79,27 @@ class TraceMeasurementTests(unittest.TestCase):
         trace.event({'choices': [], 'usage': {'completion_tokens': 40}})
         self.assertIsNone(trace.data['decodeTps'])
 
+    def test_short_replies_count_in_an_average_for_the_time_they_took(self):
+        """Six tokens take too little time for a rate of their own, unless something holds them up. A model that writes 50 tok/s and is
+        asked for titles read 3 while only the ones that were held up counted, and nothing when none did."""
+        def reply(tokens, gap=0.02, pause=0, **fields):
+            trace = self.trace('vllm')
+            for n in range(min(tokens, 6)):
+                trace.event(chunk('tok '))
+                self.clock.advance(gap + (pause if n == 2 else 0))
+            trace.event({'choices': [], 'usage': {'completion_tokens': tokens}, **fields})
+            trace.finish('completed')
+            return trace.data
+        average = lambda: self.db.average_rates().get('glm', {}).get('averageDecodeTps')
+        for _ in range(3): self.assertIsNone(reply(6)['decodeTps'])
+        self.assertAlmostEqual(average(), 50, places=1)
+        self.assertAlmostEqual(reply(6, pause=1.5)['decodeTps'], 5 / 1.6, places=2)
+        self.assertAlmostEqual(average(), 20 / (4 * 0.1 + 1.5), places=2)
+        for _ in range(9): self.assertIsNone(reply(60, gap=0.000064)['decodeTps'])  # Short tool calls, held back and sent at once.
+        self.assertAlmostEqual(average(), 20 / (4 * 0.1 + 1.5), places=2)
+        reply(6, timings={'predicted_n': 6, 'predicted_ms': 50})  # The runtime's own time, not that of the stream too.
+        self.assertAlmostEqual(average(), 25 / (4 * 0.1 + 1.5 + 0.05), places=2)
+
     def test_a_steady_stream_reads_tokens_after_the_first_over_first_to_last(self):
         trace = self.trace()
         for _ in range(11):
@@ -143,7 +164,7 @@ class TraceMeasurementTests(unittest.TestCase):
 
     def test_prefill_sampling_ends_at_a_held_reply_that_has_no_first_token_time(self):
         trace = self.trace('vllm', stream=False)
-        progress = PrefillProgress(trace, None, lambda: True, CacheScale())
+        progress = PrefillProgress(trace, None, lambda: True, lambda: True, CacheScale())
         self.assertFalse(progress.prefilled())
         trace.event({'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'Short.'}}],
                      'usage': {'prompt_tokens': 900, 'completion_tokens': 200}})
@@ -319,7 +340,8 @@ class TraceMeasurementTests(unittest.TestCase):
         self.assertAlmostEqual(trace.data['ttftMs'], 152.0, places=3)
         self.assertEqual(trace.data['ttftSource'], 'runtime')
         self.assertAlmostEqual(trace.data['decodeTps'], 45.5, places=3)
-        self.assertIsNone(trace.data['promptTps'])  # 25 uncached tokens carry no prompt rate.
+        self.assertIsNone(trace.data['promptTps'])  # 25 uncached tokens carry no prompt rate,
+        self.assertAlmostEqual(trace.data['promptTpsAtLeast'], 25 / .151, places=3)  # only what it is at least.
 
     def test_a_cached_turns_few_new_prompt_tokens_carry_no_prompt_rate(self):
         trace = self.trace('llama.cpp')
@@ -327,6 +349,52 @@ class TraceMeasurementTests(unittest.TestCase):
                                          'predicted_n': 1, 'predicted_ms': 0.001}))
         self.assertIsNone(trace.data['promptTps'])
         self.assertEqual(trace.data['promptTokens'], 20003)
+        self.assertEqual(trace.data['promptTpsAtLeast'], 75.0)
+        trace.finish('completed')
+        self.assertEqual(self.db.all('requests')[0]['promptTpsAtLeast'], 75.0)
+        self.assertFalse(self.db.average_rates()['glm'].get('averagePrefillTps'), 'a bound never reaches the ledger')
+
+    def test_a_long_prompt_has_a_rate_and_no_bound_and_an_estimate_has_neither(self):
+        trace = self.trace('llama.cpp')
+        trace.event(chunk('Hi', timings={'prompt_n': 9000, 'cache_n': 0, 'prompt_ms': 20000.0}))
+        self.assertEqual((trace.data['promptTps'], trace.data['promptTpsAtLeast']), (450.0, None))
+        for prompt in ({'prompt_n': 3, 'prompt_ms': 0.2}, {'prompt_n': 0, 'prompt_ms': 40.0}, {'prompt_n': 3, 'prompt_ms': 0}):
+            trace.begin('/v1/chat/completions', {'stream': True}, 'llama.cpp')
+            trace.event(chunk('Hi', timings={'cache_n': 0, **prompt}))
+            self.assertEqual((trace.data['promptTps'], trace.data['promptTpsAtLeast']), (None, None), prompt)
+        for source, bound in (('runtime', 500.0), ('counters', None)):
+            trace.begin('/v1/chat/completions', {'stream': True}, 'vllm')
+            trace.measured_prefill(9000, 500, 0, 1000, source=source)
+            self.assertEqual((trace.data['promptTps'], trace.data['promptTpsAtLeast']), (None, bound))
+
+    def test_omlx_times_its_replies_in_the_last_chunks_usage(self):
+        # Recorded from oMLX on a Mac Studio: a 3,540-token prompt, then 23 tokens that it held back and sent at once.
+        usage = {'prompt_tokens': 3540, 'completion_tokens': 23, 'total_tokens': 3563, 'input_tokens': 3540, 'output_tokens': 23,
+                 'prompt_tokens_details': {'cached_tokens': 0}, 'completion_tokens_details': {'reasoning_tokens': 21},
+                 'time_to_first_token': 1.68, 'time_to_first_visible_token': 1.68, 'total_time': 1.89, 'prompt_eval_duration': 1.68,
+                 'generation_duration': 0.2, 'prompt_tokens_per_second': 2102.44, 'generation_tokens_per_second': 112.93}
+        trace = self.trace('mlx')
+        self.clock.advance(2.6)
+        for text in ('\nThe', ' user asks for one word.', 'done'):
+            trace.event(chunk(text)); self.clock.advance(0.002)
+        trace.event({'choices': [], 'usage': usage})
+        trace.finish('completed')
+        self.assertAlmostEqual(trace.data['promptTps'], 2102.44, places=1)
+        self.assertAlmostEqual(trace.data['promptMs'], 1683.76, places=1)
+        self.assertAlmostEqual(trace.data['decodeTps'], 22 / 23 * 112.93, places=1)
+        self.assertFalse(trace.data['decodeTpsEstimated'])
+        self.assertEqual({k: round(v, 1) for k, v in self.db.average_rates()['glm'].items()}, {'averagePrefillTps': 2102.4, 'averageDecodeTps': 108.0})
+        # A cached turn: only the new tokens were read. An older oMLX counts the reused ones in its speed too.
+        cached = {**usage, 'prompt_tokens_details': {'cached_tokens': 2048}}
+        for speed, ms in ((888.1, 1679.991), (2102.44, 1680.0), (None, 1680.0)):
+            self.assertEqual(reported_timings({'usage': {**cached, 'prompt_tokens_per_second': speed}}),
+                             {'cache_n': 2048, 'prompt_n': 1492, 'prompt_ms': ms, 'prompt_per_second': 888.1, 'predicted_n': 23, 'predicted_ms': 203.666, 'predicted_per_second': 112.93})
+        # What it does not give is left out, and no time is no timing.
+        self.assertEqual(reported_timings({'usage': {**usage, 'prompt_eval_duration': None, 'generation_duration': 0.2}}),
+                         {'cache_n': 0, 'predicted_n': 23, 'predicted_ms': 203.666, 'predicted_per_second': 112.93})
+        for silent in ({**usage, 'prompt_eval_duration': 0, 'generation_duration': 0.0}, {'prompt_tokens': 3540, 'completion_tokens': 23}, {}, None):
+            self.assertIsNone(reported_timings({'usage': silent}))
+        self.assertEqual(reported_timings({'usage': usage, 'timings': {'prompt_n': 3}}), {'prompt_n': 3})
 
     def test_a_running_count_measures_from_the_tokens_the_first_event_carried(self):
         trace = self.trace('vllm')

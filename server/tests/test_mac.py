@@ -6,6 +6,7 @@ import json
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -347,6 +348,71 @@ class MacFleetTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(s.RT.requests)
         self.assertTrue(s.RT.views['m3-ultra'].serving)
 
+    async def test_the_list_knows_a_load_and_an_unload_on_a_mac_as_soon_as_it_is_done(self):
+        """The lists show a Mac's last answer. One from before the change stood for five seconds after it."""
+        model = self.mac_profile()['id']
+        def stand(state):
+            self.mac_running = [{'model': model, 'state': 'ready'}] if state == 'loaded' else []
+            self.mac_models = [{'id': model, 'name': 'Mac model', 'status': {'value': state}}]
+        stand('unloaded')
+        served = s.RT.http._transport.handler
+        def upstream(req):
+            if req.url.path.startswith('/upstream/'):
+                stand('loaded')
+                return httpx.Response(200, json={'data': [{'id': model}]})
+            if req.url.path.startswith('/api/models/unload/'): stand('unloaded')
+            return served(req)
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        async def reading(*args, **kwargs): return {'online': True, 'memoryAvailableGiB': 300.0, 'memoryTotalGiB': 512.0}
+        with patch.object(self.deck, 'machine_helper', side_effect=reading):
+            for kind, state in (('load', 'loaded'), ('unload', 'unloaded')):
+                await s.launch_models()
+                operation = await self.deck.start_control(kind, {'model': model})
+                while operation['status'] == 'running': await asyncio.sleep(.01)
+                self.assertEqual((operation['status'], operation['error']), ('completed', None))
+                self.assertEqual({m['id']: m['status'] for m in await s.launch_models()}[model], state)
+
+    async def test_an_unload_is_done_though_the_mac_falls_asleep_after_it(self):
+        model = self.mac_profile()['id']
+        self.mac_running = [{'model': model, 'state': 'ready'}]
+        self.mac_models = [{'id': model, 'name': 'Mac model', 'status': {'value': 'loaded'}}]
+        await support.read_fleet()
+        served, after = s.RT.http._transport.handler, []
+        async def upstream(req):
+            if req.url.host == 'mac' and not self.mac_running:
+                after.append(req.url.path)
+                if len(after) > 1: await asyncio.sleep(8)  # It answered the unload's own check, and then nothing more.
+            if req.url.path.startswith('/api/models/unload/'): self.mac_running = []
+            return served(req)
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        operation = await self.deck.start_control('unload', {'model': model})
+        began = time.monotonic()
+        while operation['status'] == 'running': await asyncio.sleep(.01)
+        self.assertEqual(operation['status'], 'completed')
+        self.assertGreater(len(after), 1)
+        self.assertLess(time.monotonic() - began, 5)
+
+    async def test_the_list_shows_a_failed_load_on_a_mac_as_failed(self):
+        model = self.mac_profile()['id']
+        def stand(state):
+            self.mac_running = [] if state == 'unloaded' else [{'model': model, 'state': 'starting'}]
+            self.mac_models = [{'id': model, 'name': 'Mac model', 'status': {'value': state}}]
+        stand('unloaded')
+        served = s.RT.http._transport.handler
+        async def upstream(req):
+            if req.url.path.startswith('/upstream/'):
+                stand('loading')
+                await support.read_fleet()  # Someone watches the list while it loads.
+                return httpx.Response(500, text='upstream command exited prematurely')
+            if req.url.path.startswith('/api/models/unload/'): stand('unloaded')
+            return served(req)
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        async def reading(*args, **kwargs): return {'online': True, 'memoryAvailableGiB': 300.0, 'memoryTotalGiB': 512.0}
+        with patch.object(self.deck, 'machine_helper', side_effect=reading):
+            operation = await self.deck.start_control('load', {'model': model})
+            while operation['status'] == 'running': await asyncio.sleep(.01)
+        self.assertEqual({m['id']: m['status'] for m in await s.launch_models()}[model], 'failed')
+
     async def test_a_serving_mac_is_checked_with_nobody_watching(self):
         self.mac_running = [{'model': self.mac_profile()['id'], 'state': 'ready'}]
         with patch.object(s, 'read_machine', AsyncMock(return_value={'online': True})) as probe:
@@ -465,7 +531,7 @@ class MachineLaneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(s.RT.requests[spark]['machine'], 'head')
             mac, _ = await s.enter_request(self.mac, wait=False)  # A cold start on the idle Mac lane, beside the Spark request.
             self.assertEqual((s.RT.requests[mac]['cold'], s.RT.requests[mac]['machine']), (True, 'm3-ultra'))
-            with self.assertRaisesRegex(Conflict, 'needs the machine to itself'): await s.enter_request(self.mac, wait=False)
+            with self.assertRaisesRegex(Conflict, 'needs it to itself'): await s.enter_request(self.mac, wait=False)
             beside, _ = await s.enter_request(MODEL, wait=False)  # The Sparks keep serving while the Mac loads.
             with self.assertRaisesRegex(Conflict, 'loading'): await self.deck.begin_control('load', MODEL, 'head')
             lanes = {lane['id']: lane for lane in s.lane_state()}
@@ -477,7 +543,7 @@ class MachineLaneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({lane['id']: lane['held'] for lane in s.lane_state()}, {'head': False, 'm3-ultra': True})
             self.release(control)
             with self.assertRaisesRegex(Conflict, 'the DGX Spark pair'): await self.deck.begin_control('unload', MODEL, 'head')
-            with self.assertRaisesRegex(Conflict, 'every machine'): await self.deck.begin_control('unload', '', '')
+            with self.assertRaisesRegex(Conflict, f'^{MODEL} is answering a request, and no model can be loaded'): await self.deck.begin_control('unload', '', '')
             files, _ = await self.deck.begin_control('delete-artifact', '', None)  # Files-only work never waits for requests.
             self.assertEqual({lane['id']: lane['held'] for lane in s.lane_state()}, {'head': False, 'm3-ultra': False})
             self.assertFalse(self.deck.busy())
@@ -495,7 +561,7 @@ class MachineLaneTests(unittest.IsolatedAsyncioTestCase):
             mac, _ = await s.enter_request(self.mac, wait=False)
             self.deck.resident_admission(mac)
             s.RT.requests['ctl'] = {'model': '', 'machine': '', 'task': None, 'deadline': 0, 'cold': False, 'deckControl': True}
-            with self.assertRaisesRegex(Conflict, 'machine to itself'): self.deck.resident_admission(mac)
+            with self.assertRaisesRegex(Conflict, 'model operation is running'): self.deck.resident_admission(mac)
             del s.RT.requests['ctl']
             await s.finish_request(mac, True); await s.finish_request(spark, True)
 

@@ -91,6 +91,13 @@ class TranslationTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             responses.chat_request({'model': MODEL, 'input': [{'type': 'function_call', 'name': 'x'}]}, 100, [])
 
+    def test_codexs_effort_of_none_turns_thinking_off(self):
+        ask = {'model': MODEL, 'reasoning': {'effort': 'none'}, 'input': []}
+        chat, _ = responses.chat_request(ask, 100, ['low', 'high'], thinking=True)
+        self.assertEqual((chat.get('thinking'), chat.get('reasoning_effort')), (False, None))
+        chat, _ = responses.chat_request(ask, 100, ['low', 'high'])  # A model that cannot stop thinking thinks as little as it can.
+        self.assertEqual((chat.get('thinking'), chat.get('reasoning_effort')), (None, 'low'))
+
     def test_codex_efforts_map_to_the_closest_level_the_model_takes(self):
         qwen = ['low', 'medium', 'xhigh']
         self.assertEqual([responses.nearest_effort(e, qwen) for e in ('high', 'max', 'minimal', 'medium')], ['xhigh', 'xhigh', 'low', 'medium'])
@@ -128,6 +135,26 @@ class TranslationTests(unittest.TestCase):
         usage = events(out)[-1]['response']['usage']
         self.assertEqual((usage['input_tokens'], usage['output_tokens'], usage['output_tokens_details']['reasoning_tokens']), (10, 5, 2))
 
+    def test_codex_gets_an_event_at_least_every_ten_seconds(self):
+        """It drops a stream that brings none for 5 minutes and does not count comments. Nothing went out while a tool call or a
+        summary was written, so a long file from a slow model was cut off and started again, 5 times."""
+        now = [100.0]
+        piece = lambda text: b''.join(sse({'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0, 'function': {'name': 'exec_command', 'arguments': text}}]}}]}))
+        said = lambda text: b''.join(sse({'choices': [{'index': 0, 'delta': {'content': text}}]}))
+        with patch.object(responses.time, 'monotonic', lambda: now[0]):
+            for name, stream, one in (('tool call', responses.Stream(MODEL, responses.Tools()), piece), ('summary', responses.Stream(MODEL, responses.Tools(), True), said)):
+                quiet = longest = 0
+                for _ in range(100):
+                    now[0] += 1
+                    quiet = 0 if events(b''.join(stream.feed(one('word ')))) else quiet + 1
+                    longest = max(longest, quiet)
+                with self.subTest(name):
+                    self.assertLess(longest, 10)
+                    self.assertEqual(events(b''.join(stream.close()))[-1]['type'], 'response.failed')
+            waiting = b''.join(responses.Stream(MODEL, responses.Tools()).feed(b': loading or processing\n\n'))
+            self.assertEqual([e['type'] for e in events(waiting)], ['response.in_progress'])
+            self.assertIn(b': loading or processing\n\n', waiting)
+
     def test_an_unreported_cache_stays_unreported_and_tensorfold_timing_reaches_codex(self):
         def finished(*chunks):
             stream = responses.Stream(MODEL, responses.Tools())
@@ -161,6 +188,61 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(last['type'], 'response.failed')
         self.assertEqual(last['response']['error'], {'code': 'upstream_unavailable', 'message': 'The model connection ended. Retry shortly.'})
 
+    def finished(self, *chunks):
+        """The last event of a reply made of these chunks."""
+        stream = responses.Stream(MODEL, responses.Tools())
+        out = [event for chunk in sse(*chunks, b'data: [DONE]\n\n') for event in stream.feed(chunk)]
+        return events(b''.join([*out, *stream.close()]))[-1]
+
+    def test_a_line_that_cannot_be_read_costs_only_itself(self):
+        last = self.finished({'choices': [{'index': 0, 'delta': {'content': 'one '}}]},
+                             b'data: {"choices":[{"index":0,"delta":{"content":"cut o\n\n', b'data:\n\n', b'data: []\n\n', b'data: null\n\n',
+                             b'data: {"choices":[{"index":0,"delta":{"content":"\xff\xfe"}}]}\n\n',
+                             {'choices': [{'index': 0, 'delta': {'content': 'two'}, 'finish_reason': 'stop'}]})
+        self.assertEqual((last['type'], last['response']['output'][0]['content'][0]['text']), ('response.completed', 'one two'))
+
+    def test_codex_gets_whole_numbers_whatever_the_runtime_counted(self):
+        # A null in the usage made Codex drop the finished reply and ask for it again, five times.
+        reply = {'choices': [{'index': 0, 'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]}
+        timed = {**reply, 'timings': {'cache_n': 900, 'prompt_n': 100, 'predicted_n': 7}}
+        empty = {'choices': [], 'usage': {'prompt_tokens': None, 'completion_tokens': None, 'total_tokens': None, 'prompt_tokens_details': None}}
+        counted = {'choices': [], 'usage': {'prompt_tokens': 1000, 'completion_tokens': 7}}
+        details = {'output_tokens_details': {'reasoning_tokens': 0}}
+        whole = {'input_tokens': 1000, 'output_tokens': 7, 'total_tokens': 1007, **details}
+        cached = {**whole, 'input_tokens_details': {'cached_tokens': 900}}
+        for says, chunks, expected in (('timings', (timed,), cached), ('timings and an empty usage', (timed, empty), cached),
+                                       ('no total', (reply, counted), whole), ('nothing', (reply, empty), None)):
+            with self.subTest(says=says):
+                self.assertEqual(self.finished(*chunks)['response']['usage'], expected)
+
+    def test_an_error_code_reaches_codex_as_text(self):
+        # Codex reads the code as a string and drops the whole error, its message too, when it is a number.
+        last = self.finished({'error': {'message': 'Out of memory.', 'type': 'InternalServerError', 'code': 500}})
+        self.assertEqual((last['type'], last['response']['error']), ('response.failed', {'code': '500', 'message': 'Out of memory.'}))
+
+    def test_codex_is_told_when_sending_a_request_again_cannot_help(self):
+        # Codex ends the turn at both codes, and after the first says that the thread is too long. Any other it takes for a lost stream.
+        too_long = ("This model's maximum context length is 131072 tokens. However, you requested 140000 tokens.",
+                    'request (140000 tokens) exceeds the available context size (131072 tokens), try increasing it',
+                    "The input (140000 tokens) is longer than the model's context length (131072 tokens).",
+                    'The decoder prompt (length 140000) is longer than the maximum model length of 131072.',
+                    'Prompt too long: 140000 tokens exceeds max context window of 131072 tokens',
+                    'The decoder prompt (length 131072) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 131072.',
+                    'oMLX prefill memory guard rejected this prompt: Prefill context too large for available memory (preflight safety guard, kv_len=9000).')
+        picture = ('The decoder prompt contains a(n) image item with 9000 embedding tokens, which exceeds the pre-allocated encoder cache size 4096. '
+                   'Please reduce the input size or increase the encoder cache size by setting --limit-mm-per-prompt at startup.')
+        full = 'oMLX memory guard: Request aborted during generation: process memory limit exceeded (158.0GB > 155.0GB).'  # A moment later there is room.
+        for status, message, expected in (*((400, words, 'context_length_exceeded') for words in too_long),
+                                          (400, 'Unexpected reasoning effort high.', 'invalid_prompt'), (404, 'No such model.', 'invalid_prompt'),
+                                          (400, picture, 'invalid_prompt'), (400, full, 'backend_error'),
+                                          (429, 'Server is busy.', 'backend_error'), (503, 'Loading model', 'backend_error'), (500, too_long[0], 'backend_error')):
+            with self.subTest(status=status, message=message):
+                last = self.finished({'error': {'message': message, 'code': 'backend_error', 'status': status}})
+                self.assertEqual((last['type'], last['response']['error']), ('response.failed', {'code': expected, 'message': message}))
+        # vLLM's own error, in a stream that had begun.
+        last = self.finished({'error': {'object': 'error', 'message': too_long[0], 'type': 'BadRequestError', 'code': 400}})
+        self.assertEqual(last['response']['error']['code'], 'context_length_exceeded')
+
     def test_bodies_arrive_plain_zstd_or_gzip(self):
         body = json.dumps({'model': MODEL, 'input': []}).encode()
         for encoding, raw in (('', body), ('zstd', zstandard.ZstdCompressor().compress(body)), ('gzip', gzip.compress(body))):
@@ -174,7 +256,8 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         support.configure(self.tmp.name)
-        self.patches = [patch.object(s, 'RT', s.Runtime()), patch.object(s, 'running', AsyncMock(return_value=[MODEL]))]
+        self.patches = [patch.object(s, 'RT', s.Runtime()), patch.object(s, 'running', AsyncMock(return_value=[MODEL])),
+                        patch.object(s, 'read_machine', AsyncMock(return_value={'online': True}))]
         for p in self.patches: p.start()
         self.sent = []
         self.chunks = []
@@ -214,6 +297,62 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat['max_tokens'], 32768)
         self.assertEqual(len(chat['tools']), 3)
         self.assertFalse(s.RT.requests)
+
+    async def test_an_output_limit_that_does_not_fit_beside_the_prompt_is_left_out(self):
+        """vLLM and SGLang refuse a prompt that leaves less than max_tokens of the window. Codex names no limit and got one of
+        32,768, so with a window of 131,072 every request of a thread failed from 98,304 tokens on; it compacts at 117,964."""
+        said = ('This model\'s maximum context length is 131072 tokens. However, you requested 32768 output tokens and your prompt contains at '
+                'least 98305 input tokens, for a total of at least 131073 tokens. Please reduce the length of the input prompt.',
+                'Requested token count exceeds the model\'s maximum context length of 131072 tokens. You requested a total of 137768 tokens: 105000 '
+                'tokens from the input messages and 32768 tokens for the completion.',
+                # SGLang 1.0.1. The words after the first 240 characters are not passed on.
+                'Requested token count exceeds the model\'s maximum context length. This model\'s maximum context length is 131072 tokens on this server. '
+                'You requested a total of 137768 tokens: 105000 tokens from the input messages and 32768 tokens for the completion. Please reduce the '
+                'number of tokens in the input messages or the completion to fit within the limit.')
+        reply = b''.join(sse({'choices': [{'index': 0, 'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]}, b'data: [DONE]\n\n'))
+        for words, fits, expected in (*((words, True, 'response.completed') for words in said), (said[0], False, 'response.failed')):
+            sent = []
+
+            def upstream(req):
+                if req.url.path != '/v1/chat/completions':
+                    return httpx.Response(200, json={'data': [{'id': MODEL, 'status': {'value': 'loaded'}}]})
+                sent.append(json.loads(req.content))
+                if fits and 'max_tokens' not in sent[-1]: return httpx.Response(200, content=reply)
+                return httpx.Response(400, json={'object': 'error', 'message': words, 'code': 400})
+            await s.RT.http.aclose()
+            s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+            body = {'model': MODEL, 'stream': True, 'input': [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'hi'}]}]}
+            with self.subTest(words=words[:40], fits=fits):
+                self.assertEqual(events((await self.lan.post('/v1/responses', json=body)).content)[-1]['type'], expected)
+                self.assertEqual([row.get('max_tokens') for row in sent], [32768, None])
+                trace = list(s.deck_runtime().traces.values())[-1].data
+                self.assertEqual((trace['status'], trace['round']), ('completed' if fits else 'failed', 1))
+
+    async def test_a_thread_with_more_pictures_than_the_runtime_takes_goes_on_with_the_newest(self):
+        """Codex keeps every picture of a thread, so from the fifth on a vLLM that takes four refused each later turn."""
+        reply = b''.join(sse({'choices': [{'index': 0, 'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]}, b'data: [DONE]\n\n'))
+        look = lambda n: [{'type': 'function_call', 'call_id': f'c{n}', 'name': 'view_image', 'arguments': '{}'},
+                          {'type': 'function_call_output', 'call_id': f'c{n}', 'output': [{'type': 'input_image', 'image_url': f'data:image/png;base64,{n}'}]}]
+        ask = {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'Compare the shots.'}]}
+        pictures = lambda chat: [part['image_url']['url'][-1] for m in chat['messages'] if isinstance(m.get('content'), list) for part in m['content'] if part['type'] == 'image_url']
+        for words, most in (('At most {} image(s) may be provided in one prompt.', 4), ('Image count 6 exceeds limit {} per request.', 2), ('At most {} image(s) may be provided in one prompt.', 0)):
+            sent = []
+
+            def upstream(req):
+                if req.url.path != '/v1/chat/completions':
+                    return httpx.Response(200, json={'data': [{'id': MODEL, 'status': {'value': 'loaded'}}]})
+                sent.append(json.loads(req.content))
+                if len(pictures(sent[-1])) <= most and most: return httpx.Response(200, content=reply)
+                return httpx.Response(400, json={'error': {'message': words.format(most), 'type': 'BadRequestError', 'code': 400}})
+            await s.RT.http.aclose()
+            s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+            s.deck_runtime().db.put('profiles', MODEL, {'id': MODEL, 'engine': 'vllm', 'profile': s.PROFILES[MODEL], 'vision': True, 'capabilities': {'tools': True}})
+            body = {'model': MODEL, 'stream': True, 'input': [ask, *(item for n in range(6) for item in look(n))]}
+            with self.subTest(words=words, most=most):
+                last = events((await self.lan.post('/v1/responses', json=body)).content)[-1]
+                self.assertEqual(last['type'], 'response.completed' if most else 'response.failed')
+                self.assertEqual([pictures(chat) for chat in sent], [list('012345'), list('012345')[-most:]] if most else [list('012345')])
+                if most: self.assertIn(f'at most {most} per request', json.dumps(sent[-1]))
 
     async def test_codex_compacts_a_thread_into_a_summary_it_sends_back_later(self):
         self.chunks = sse({'choices': [{'index': 0, 'delta': {'reasoning_content': 'Sum up.'}}]},

@@ -122,7 +122,7 @@ class ModelStorage:
             for target in artifact["destinations"]:
                 # A two-Spark runtime lives on the head and reads the partner Spark's copy too, and no other machine's:
                 # deleting the partner's copy must not take it.
-                partner = self.s.FLEET.by_id.get(target, {}).get("role") == "partner"
+                partner = bool(self.s.FLEET.partner) and target == self.s.FLEET.partner["id"]
                 profiles = [p["id"] for p in self.db.all("profiles") if p.get("artifactId") == artifact["id"] and
                             (p.get("machine", "head") == target or partner and p.get('runtimeRecipe'))]
                 pair = partner and any(p.get("artifactId") == artifact["id"] and p.get("runtimeRecipe") for p in self.db.all("profiles"))

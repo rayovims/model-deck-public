@@ -200,8 +200,29 @@ for (const { name, type, viewport } of [
       }),
     ).toHaveAttribute('aria-valuenow', '25');
     await expect(page.getByText('2,048 cached').first()).toBeVisible();
+    trace.promptProgressSource = 'runtime';
+    await expect(
+      page.getByText(/Token counts reported by the runtime/).first(),
+    ).toBeVisible();
     trace.promptProgress = null;
     trace.promptProgressSource = null;
+    // A cached turn's few new tokens give no speed, only the least it was.
+    Object.assign(trace, {
+      status: 'completed',
+      completedAt: Date.now() / 1000,
+      promptTokens: 9020,
+      cacheTokens: 9000,
+      promptTps: null,
+      promptTpsAtLeast: 151.24,
+    });
+    await expect(
+      page.locator('.live-facts > *', { hasText: 'Prompt processing' }),
+    ).toContainText('≥ 151.2 tok/s');
+    await expect(page.locator('.request-prompt').last()).toHaveText('≥ 151.2');
+    await expect(page.locator('.request-log')).toContainText(
+      'prompt 9,020 tokens, 9,000 cached at ≥ 151.2 tok/s',
+    );
+    Object.assign(trace, { status: 'processing', completedAt: null });
     trace.source = 'customer';
     await page.getByRole('button', { name: 'Request details' }).click();
     await expect(

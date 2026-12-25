@@ -54,13 +54,36 @@ class Fleet:
         self.machines, self.groups, self.source = machines, groups, source
         self.by_id = {m["id"]: m for m in machines}
         self.head = self.by_id["head"]
-        self.partner = next((m for m in machines if m["role"] == "partner"), None)
         self.standalone = [m for m in machines if m["role"] == "standalone"]
-        # Only DGX Sparks form a group, and there is one head and at most one partner, so a group is the pair.
+        # The one group is the head and the partner its two-Spark runtimes use. Further partners share the head's lane
+        # and store copies, and only launchers that name them run on them.
         self.pair = groups[0] if groups else None
+        self.partners = [m for m in machines if m["role"] == "partner"]
+        self.partner = next((m for m in self.partners if self.group_of(m["id"])), None)
+        # A model across N Sparks takes the first N of these.
+        self.sparks = [self.head, *sorted(self.partners, key=lambda m: m is not self.partner)]
 
     def group_of(self, ident):
         return self.pair["id"] if self.pair and ident in self.pair["members"] else None
+
+    def machines_of(self, profile):
+        """The machines a model runs on, its own first; none when the registry lost its machine."""
+        machine = self.by_id.get(profile.get("machine", "head"))
+        if machine is None: return []
+        return [machine] if machine["role"] == "standalone" else self.sparks[:profile.get("nodes", 1)]
+
+    def place(self, profile):
+        """Where a model runs, in words: its machine, the pair, or how many Sparks."""
+        machines = self.machines_of(profile)
+        if len(machines) < 2: return machines[0]["name"] if machines else profile["machine"]
+        return self.pair["name"] if len(machines) == 2 else f"{len(machines)} DGX Sparks"
+
+    def too_many(self, profile):
+        """Why a model that names more Sparks than this fleet has can't run, or None."""
+        nodes = profile.get("nodes", 1)
+        if nodes <= len(self.sparks) or self.by_id.get(profile.get("machine", "head"), self.head)["role"] == "standalone": return None
+        return (f"This model runs across {nodes} DGX Sparks, and Model Deck knows {len(self.sparks)}. "
+                "Add the others to the machine registry, or choose another model.")
 
 
 def helper(machine):
@@ -301,8 +324,6 @@ def parse(document, home):
     if not any(m["role"] == "head" for m in machines):
         raise RegistryError("machines needs exactly one head: id head, role head, kind dgx-spark or linux-pc.")
     partners = [m["id"] for m in machines if m["role"] == "partner"]
-    if len(partners) > 1:
-        raise RegistryError(f"machines lists partners {', '.join(partners)}; the pair launchers drive exactly one partner Spark.")
     kinds = {m["id"]: m["kind"] for m in machines}
     groups, grouped = [], {}
     for index, row in enumerate(group_rows):
@@ -322,6 +343,8 @@ def parse(document, home):
                 raise RegistryError(f"{where}.members: {member} is already in {grouped[member]}.")
             grouped[member] = ident
         groups.append({"id": ident, "name": row["name"], "label": row["label"], "members": list(members)})
-    if partners and partners[0] not in grouped:
+    if partners and not groups:
         raise RegistryError(f"groups needs the pair: a group whose members are head and {partners[0]}.")
+    if len(groups) > 1 or groups and (len(groups[0]["members"]) != 2 or "head" not in grouped):
+        raise RegistryError("groups must hold one pair: head and the partner its two-Spark runtimes use. Other partners stay outside it.")
     return Fleet(machines, groups, "file")

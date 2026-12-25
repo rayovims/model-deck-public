@@ -49,16 +49,32 @@ per-request limit (1 to 64). Start with 1 if you have tested one image.
 A direct Chat Completions request bypasses this translation, so also test
 a direct Messages attachment and an image returned by a tool.
 
-A legacy profile with `maxImages` set to 0 disables images. Messages and
-token counting return HTTP 400 for a new image on that profile. Older
-images in conversation history can still be replaced with text so a
-follow-up without an image can proceed.
+Vision alone decides whether images reach a model: `capabilities.vision`, or
+the row's own `vision` set to `true` where that says nothing. A `maxImages` of 0
+counts as not set, which is 4. On Messages, Responses and Chat Completions a
+model without vision gets a note in place of each image that asks it to say it
+has not seen it. Messages also keeps only the newest `maxImages` images of a
+conversation and leaves a note for each older one; on the other two routes the
+runtime applies its own limit.
 
 On a manually configured backend that supports switching reasoning on and
 off, verify both settings and set `capabilities.thinking` to `true`. This
 lets Messages translate the client's request to disable thinking into the
 backend's supported field. Otherwise a short token budget can run out
 before the model produces visible text.
+
+### Models and machines on the LAN gateway
+
+`GET /model-deck/models` says of each model which machines it runs on
+(`machines`, its own first), what it needs free on each (`memoryGiB`) and its
+average speeds from the usage ledger (`averagePrefillTps`, `averageDecodeTps`,
+tokens over time, left out until measured). `machines` beside them, and
+`GET /model-deck/machines` alone, hold every machine's last reading: `online`,
+`powerWatts`, `gpuUtilization`, `temperatureC`, `memoryTotalGiB`,
+`memoryAvailableGiB` and `readAt` in Unix seconds. A figure a machine does not
+give is left out. Both answers need no key, so they carry no address, user or
+process. Asking keeps the readings as fresh as an open dashboard does, never
+fresher, and wakes no machine.
 
 ### Desktop Ask chat on the LAN gateway
 
@@ -81,6 +97,9 @@ body or `{"unloadChoice":{"token":"...","models":["..."]}}`. It forwards
 only that choice to the same server admission as the owner UI. A 409
 `unload_required` retains the server's `memoryChoice`; clients show those
 numbers and names and return the token only after an explicit confirmation.
+Its `suggested` holds the fewest loaded models that make enough room on every
+machine, and each of its `models` names its `machines` and counts the requests
+it is answering (`active`).
 The model comes from the URL, never from a body override. Existing token
 expiry, resident-snapshot checks and all other load refusals remain in force.
 
@@ -109,11 +128,11 @@ adds Model Deck's profile folder. If the gateway also fronts Ollama,
 Copy the helpers into `~/model-deck/` on each machine, beside the login folder
 on a Mac or the partner Spark, under `home` + `/model-deck/` on Windows:
 
-| Machine       | Files                                                                             |
-| ------------- | --------------------------------------------------------------------------------- |
-| Partner Spark | `deck_transfer.py`                                                                |
-| Mac Studio    | `deck_mac.py`, `mac_memory.py`, `deck_transfer.py`; llama-swap from `deploy/mac/` |
-| Windows PC    | `deck_pc.py`, `deck_transfer.py`; `deck_ninfer_launcher.py` for NInfer            |
+| Machine       | Files                                                                                           |
+| ------------- | ----------------------------------------------------------------------------------------------- |
+| Partner Spark | `deck_transfer.py`                                                                              |
+| Mac Studio    | `deck_mac.py`, `mac_memory.py`, `mac_gpu.py`, `deck_transfer.py`; llama-swap from `deploy/mac/` |
+| Windows PC    | `deck_pc.py`, `deck_transfer.py`; `deck_ninfer_launcher.py` for NInfer                          |
 
 The head reaches each machine with `ssh -oBatchMode=yes user@host`, so the
 service user needs key-based access to every `ssh` in the configuration.
@@ -138,9 +157,21 @@ Secrets come from the environment only.
 
 The server asks every runtime for `return_progress`. It forwards validated
 readings in Messages pings and Responses in-progress events, and prefers them to
-its estimate from vLLM's counters. Ordinary Chat Completions clients keep their
-existing stream unless they ask for progress themselves. Check a new model with
+what it reads beside the stream: exact counts from dgpp's `/metrics`, exact
+counts from SGLang's (its launcher needs `--enable-metrics`), or an estimate from
+vLLM's counters. A trace's `promptProgressSource` says which: `stream`,
+`runtime` or `counters`. The exact counts go out in the same events once a
+second; the estimate stays in the trace. Ordinary Chat Completions clients keep
+their existing stream unless they ask for progress themselves, with
+`return_progress` for what the stream itself reports or an
+`X-Model-Deck-Progress: 1` header for both. Check a new model with
 `python -m model_deck_server.check_progress`.
+
+A finished Messages or Responses stream ends with the runtime's own `timings` in
+llama.cpp's terms, read from oMLX's usage for the models it serves. A trace's
+`promptTps` needs at least 1,024 new prompt tokens, because a shorter prompt's
+time is mostly the runtime's fixed cost. A shorter one has `promptTpsAtLeast`
+instead, a lower bound that no average and no ledger counts.
 
 ## Configuration
 
@@ -182,8 +213,13 @@ copies store it, so it never changes), `name`, `label`, `kind` (`dgx-spark`,
   `idleMinAvailableGiB` 96 (free memory that means an unload has settled). Those
   are a DGX Spark's; a smaller head defaults to the same shares of its own
   memory. A `linux-pc` head counts the graphics memory `nvidia-smi` reports.
-- **`partner`**: at most one second Spark, `ssh` only. It runs the head's pair
-  runtimes and has no llama-swap of its own.
+- **`partner`**: another DGX Spark, `ssh` only. It has no llama-swap of its own
+  and shares the head's lane. The partner in the pair runs the head's two-Spark
+  runtimes; further partners report readings, store copies and run only what a
+  launcher in the catalog starts on them. A model's `nodes` counts the Sparks
+  it runs across: the head, its partner in the pair, then the further partners
+  in the order listed here. Its `memoryGiB` is what it needs free on each, and
+  a model that names more Sparks than there are is refused.
 - **`standalone`**: a Mac Studio or a Windows PC with its own llama-swap. Needs
   `ssh`, `swapUrl`, `python` and `home`; optional `models`
   (`home/models/model-deck`), `memory` (`budgetGiB`, 240 for a Mac) and, on a
@@ -198,10 +234,14 @@ copies store it, so it never changes), `name`, `label`, `kind` (`dgx-spark`,
   selects mlx-serve automatically; other compatible MLX snapshots can select
   `"mlxRuntime": "mlx-serve"` through `POST models/configure`. The choice stays
   with the profile when its settings change. After changing the machine
-  configuration, drain and restart the server. Creating or updating a profile
-  unloads models on that Mac; get the owner's agreement first.
+  configuration, drain and restart the server. Creating, updating or removing
+  a profile restarts that machine's llama-swap, which unloads every model it
+  runs. With resident models on, the server answers 409 until the request lists
+  their ids in `unloads`. The error's own `unloads` has them, each with `id` and
+  `name`: show the names, and send the ids once the owner has agreed.
 
 `groups` names the Spark pair: `{"id", "name", "label", "members": ["head", "<partner id>"]}`.
+There is one pair. Partners beyond it are left out of `groups`.
 
 ### `studio`
 
@@ -231,7 +271,7 @@ lists without a catalog entry or a Model Deck profile are not offered.
 
 | Key                        |                                                                                                                                                                                                                                            |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `profile`                  | What clients see: `context`, `nodes` (1 or 2), `concurrency`, `format`, `ttl`, `memoryGiB`, `typicalLoadSeconds`, `diagnostic`, and `sourceModel` for a pinned variant of another entry, which inherits its engine and reasoning controls. |
+| `profile`                  | What clients see: `context`, `nodes` (Sparks), `concurrency`, `format`, `ttl`, `memoryGiB`, `typicalLoadSeconds`, `diagnostic`, and `sourceModel` for a pinned variant of another entry, which inherits its engine and reasoning controls. |
 | `engine`                   | `llama.cpp` (default), `vllm`, `sglang` or `ds4`.                                                                                                                                                                                          |
 | `effortLevels`, `thinking` | Reasoning controls its template takes.                                                                                                                                                                                                     |
 | `thinkingKey`              | `enable_thinking` (default) or `thinking`: the template argument for the thinking switch.                                                                                                                                                  |
@@ -239,7 +279,7 @@ lists without a catalog entry or a Model Deck profile are not offered.
 | `tools`, `vision`          | Whether chat offers tools and image attachments.                                                                                                                                                                                           |
 | `contextEditable`          | The launcher is a plain `llama-server` command whose `-c` Model Deck may copy into a personal profile with another context.                                                                                                                  |
 | `memoryReserveGiB`         | Free memory this model must leave on its machine, instead of the 4 GiB default.                                                                                                                                                            |
-| `storage`                  | For a custom launcher: `paths` (relative to the head's `storageHome`) that storage cleanup must never offer, and the `launcherSha256` they are protected under.                                                                            |
+| `storage`                  | For a custom launcher: `paths` (relative to the head's `storageHome`) that storage cleanup must never offer, and the `launcherSha256` they are protected under. A model whose `paths` are all gone is listed as unavailable.                                                                            |
 
 `recipes` maps a recipe id to a pair launcher pinned to one checkpoint:
 `artifact` (`id`, `repo`, `revision`, `format` of the downloaded copy),
@@ -269,11 +309,12 @@ has settled.
 
 `GET usage` reports the usage ledger: tokens read, cached and written per day,
 model and app, chats included as hourly sums with nothing that names a chat;
-the head pair's GPU energy from nvidia-smi; and what the same tokens would cost
-on OpenRouter. `PUT usage/settings` takes `since` (YYYY-MM-DD), `timeZone`,
-`electricityCentsPerKwh` and `cloudModels` (local model id to OpenRouter id,
-null to remove). Only a model given an OpenRouter id makes the server call
-`openrouter.ai`, once a day, for that model's public price list.
+the GPU energy of every machine that reports its power; and what the same
+tokens would cost on OpenRouter. `PUT usage/settings` takes `since`
+(YYYY-MM-DD), `timeZone`, `electricityCentsPerKwh` and `cloudModels` (local
+model id to OpenRouter id, null to remove). Only a model given an OpenRouter id
+makes the server call `openrouter.ai`, once a day, for that model's public price
+list.
 
 ## Tests
 

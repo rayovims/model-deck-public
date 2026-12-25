@@ -139,6 +139,25 @@ try {
   await expect(mac.getByRole('button', { name: 'Put to sleep' })).toHaveCount(
     0,
   );
+  // An older helper on a Mac sends memory only; a newer one what a PC sends.
+  await expect(mac.locator('.fleet-facts')).not.toContainText('GPU load');
+  const macReading = state.machines.find((m) => m.id === 'm3-ultra');
+  Object.assign(macReading, {
+    gpuUtilization: 63,
+    temperature: 58,
+    powerWatts: 142,
+  });
+  const fact = (name) =>
+    mac.locator('.fleet-facts > *', { hasText: new RegExp('^' + name) });
+  await expect(fact('GPU load')).toContainText('63%');
+  await expect(fact('Temperature')).toContainText('58 °C');
+  await expect(fact('Power')).toContainText('142 W');
+  await expect(fleetTabs.getByRole('tab', { name: /^M3 Ultra/ })).toContainText(
+    '63% GPU, 58 °C, 142 W',
+  );
+  console.log(
+    'PASS a Mac shows its power, use and temperature once it reads them',
+  );
   await fleetTabs.getByRole('tab', { name: /^Spark 2 / }).click();
   const sparkTwo = page.locator('#machine-worker');
   await expect(sparkTwo).toContainText('Pairs with Spark 1');
@@ -376,8 +395,76 @@ try {
     .getByRole('button', { name: 'Open chat with Fixture MLX model' })
     .click();
   await expect(page).toHaveURL(/view=chat/);
-  assert.deepEqual(errors, []);
   console.log('PASS Open chat from a machine');
+
+  // Two more Sparks that only serve models spread over all of them.
+  await page.setViewportSize({ width: 1440, height: 1400 });
+  const sparks = ['head', 'worker', 'spark-3', 'spark-4'];
+  for (const id of sparks.slice(2)) {
+    state.machines.push({
+      id,
+      name: `DGX Spark ${id.at(-1)}`,
+      label: `Spark ${id.at(-1)}`,
+      kind: 'dgx-spark',
+      role: 'Worker',
+      group: null,
+      standalone: false,
+      online: true,
+      memoryTotalGiB: 121,
+      memoryAvailableGiB: 9,
+    });
+  }
+  const wideModel = {
+    ...profile,
+    id: 'fixture-wide',
+    name: 'Fixture wide model (4x Sparks)',
+    nodes: 4,
+    machines: sparks,
+    memoryGiB: 112,
+    averagePrefillTps: 1234.5,
+    averageDecodeTps: 21.5,
+  };
+  state.models.push(wideModel);
+  state.running.push(wideModel.id);
+  await page.getByRole('button', { name: 'Machines', exact: true }).click();
+  await expect(fleetTabs.getByRole('tab')).toHaveCount(6);
+  for (const [i, id] of sparks.entries()) {
+    await fleetTabs
+      .getByRole('tab', { name: new RegExp(`^Spark ${i + 1} `) })
+      .click();
+    const card = page.locator('#machine-' + id);
+    await expect(
+      card.locator('li', { hasText: 'Fixture wide model' }),
+    ).toContainText('llama.cpp, 4 DGX Sparks');
+    await expect(card).not.toContainText('(4x Sparks)');
+    if (i > 1)
+      await expect(card).toContainText(`Models that use Spark ${i + 1}`);
+  }
+  await expect(
+    pair.locator('.machine-models', { hasText: 'Fixture wide model' }),
+  ).toHaveCount(1);
+  for (const n of [3, 4])
+    await expect(
+      sidebar
+        .getByRole('button', { name: new RegExp('DGX Spark ' + n) })
+        .locator('.machine-models'),
+    ).toHaveText('Fixture wide model');
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Fixture wide model', exact: true })
+    .click();
+  const pane = page.locator('.profile-pane-body');
+  for (const row of [
+    /^Machine\s*4 DGX Sparks/,
+    /^Memory when loaded\s*112 GiB per machine/,
+    /^Average prefill\s*1234\.5 tok\/s/,
+    /^Average generation\s*21\.5 tok\/s/,
+  ])
+    await expect(
+      pane.locator('.profile-pane-rows > *').filter({ hasText: row }),
+    ).toHaveCount(1);
+  assert.deepEqual(errors, []);
+  console.log('PASS a four-Spark model shows on every Spark it runs on');
 } finally {
   await browser.close();
 }

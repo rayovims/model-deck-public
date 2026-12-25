@@ -27,6 +27,7 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
             if req.url.path=='/api/ps':return httpx.Response(200,json={'models':[]})
             if req.url.path=='/v1/chat/completions':
                 self.payloads.append(json.loads(req.content));return httpx.Response(200,stream=Chunks(list(self.parts),delay=.001),headers={'content-type':'text/event-stream'})
+            if req.url.path.endswith('/metrics'):return httpx.Response(404)
             raise AssertionError((req.method,req.url.path))
         s.RT.http=httpx.AsyncClient(transport=httpx.MockTransport(upstream));self.deck=s.deck_runtime()
         self.client=httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app),base_url='http://fixture:9410',headers={'Authorization':'Bearer '+self.key})
@@ -256,6 +257,23 @@ class DeckGuardTests(unittest.IsolatedAsyncioTestCase):
         payload=self.deck.personal_defaults(glm,{'chat_template_kwargs':{'thinking':False}})
         self.assertEqual(payload['chat_template_kwargs'],{'thinking':False})
 
+    async def test_no_thinking_means_the_same_in_every_form(self):
+        """oh-my-pi's Off is an effort of none, DeepSeek Harness and pi send an object, Ownlight names the template's own argument."""
+        forms=[{'reasoning_effort':'none'},{'thinking':{'type':'disabled'}},{'thinking':False},{'enable_thinking':False},{'chat_template_kwargs':{'enable_thinking':False}}]
+        for model in ('glm-5.3-flash-exl3-tp2','deepseek-v4-flash'):  # Its template takes the switch; the runtime does.
+            for saved in ({},{'thinking':True}):
+                self.deck.db.put('settings','model:'+model,{'parameters':saved})
+                for form in forms:
+                    with self.subTest(model=model,saved=saved,form=form):
+                        payload=self.deck.personal_defaults(model,{'model':model,**form})
+                        self.assertNotIn('reasoning_effort',payload)
+                        # Every switch in the request, since oMLX refuses one whose two switches differ.
+                        switches=[v for fields in (payload,payload.get('chat_template_kwargs',{})) for k,v in fields.items() if k=='enable_thinking']
+                        self.assertTrue(switches and all(v is False for v in switches),switches)
+                for on in ({'thinking':{'type':'enabled'}},{'thinking':{'type':'adaptive'}}):
+                    payload=self.deck.personal_defaults(model,{'model':model,**on})
+                    self.assertIs({**payload,**payload.get('chat_template_kwargs',{})}['enable_thinking'],True)
+
     async def test_lan_request_defaults_are_forwarded_but_explicit_values_win(self):
         await self.deck.save_model_settings(MODEL,{'temperature':.31,'max_tokens':128,'reasoning_effort':'high','thinking':False})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=s.app),base_url='http://fixture:9292') as lan:
@@ -375,9 +393,9 @@ class QualifiedLauncherTests(unittest.IsolatedAsyncioTestCase):
         support.configure(root, head={'llamaSwap': {'profilesDir': str(root / 'profiles'), 'config': str(root / 'swap.yaml')}})
         self.patches = [patch.object(s, 'RT', s.Runtime())]
         for p in self.patches: p.start()
-        listed = [self.DS4, support.SINGLE, 'qwen3-coder-next', 'qwen3.8-27b-nvfp4']
+        self.listed = [self.DS4, support.SINGLE, 'qwen3-coder-next', 'qwen3.8-27b-nvfp4']
         def upstream(req):
-            if req.url.path == '/v1/models': return httpx.Response(200, json={'data': [{'id': m} for m in listed]})
+            if req.url.path == '/v1/models': return httpx.Response(200, json={'data': [{'id': m} for m in self.listed]})
             if req.url.path == '/running': return httpx.Response(200, json={'running': []})
             raise AssertionError((req.method, req.url.path))
         s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream)); self.deck = s.deck_runtime()
@@ -406,6 +424,24 @@ class QualifiedLauncherTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Conflict, '^DS4 is not installed on DGX Spark 1'):
             await s.enter_request(self.DS4, wait=False)
         self.assertFalse(s.RT.requests)
+
+    async def test_a_model_whose_files_are_gone_is_unavailable_and_never_starts(self):
+        model, refusal = 'deepseek-v4.1-flash-exl3-tp2', ("This model's files are no longer on DGX Spark 1, so it can't start there. "
+                                                          'Copy them back, or choose another model.')
+        self.listed.append(model)
+        row = {m['id']: m for m in await s.catalog()}[model]
+        self.assertEqual((row['available'], row['unavailableReason']), (False, refusal))
+        with self.assertRaisesRegex(Conflict, "^This model's files are no longer on DGX Spark 1"):
+            await self.deck.start_control('load', {'model': model})
+        with self.assertRaisesRegex(Conflict, "^This model's files are no longer on DGX Spark 1"):
+            await s.enter_request(model, wait=False)
+        self.assertFalse(s.RT.requests)
+        # A personal copy of the profile starts from the same files.
+        self.deck.db.put('profiles', 'deck-copy', {'id': 'deck-copy', 'sourceModel': model})
+        self.assertEqual(s.missing_weights('deck-copy'), refusal)
+        (Path(s.FLEET.head['storageHome']) / 'models/hf-deepseek-v41-exl3').mkdir(parents=True); s.RT.catalog_at = 0
+        row = {m['id']: m for m in await s.catalog()}[model]
+        self.assertTrue(row['available']); self.assertNotIn('unavailableReason', row)
 
     async def test_the_runtime_configuration_is_parsed_once_however_often_admission_looks(self):
         import yaml
@@ -490,6 +526,17 @@ class ControlOutcomeTests(unittest.IsolatedAsyncioTestCase):
             state = await restarted.state()
         self.assertEqual([(o['kind'], o['model'], o['status']) for o in state['operations']], [('load', support.SINGLE, 'failed')])
 
+    async def test_a_failed_load_is_over_once_a_request_loaded_the_model(self):
+        operation = await s.deck_runtime().start_control('load', {'model': support.SINGLE})
+        for _ in range(200):
+            if operation['status'] != 'running': break
+            await asyncio.sleep(.02)
+        s.DB.record_load(support.SINGLE, 30, now=operation['startedAt'] - 60)
+        self.assertEqual((await self.launch_row())['status'], 'failed')
+        s.DB.record_load(support.SINGLE, 30, now=operation['startedAt'] + 60); s.DB._history = None
+        row = await self.launch_row()
+        self.assertEqual((row['status'], row.get('error')), ('unloaded', None))
+
     async def test_what_recovery_decided_is_in_the_state_and_alerted_once(self):
         report = {'bootAt': 1796600000.0, 'updatedAt': 1796600060.0, 'queued': {'dual-5090': ['pc-qwen']}, 'restored': {'head': [MODEL]},
                   'skipped': [{'lane': 'head', 'model': 'glm', 'reason': 'glm is no longer offered on head'}], 'gaveUp': [], 'gaveUpAt': None}
@@ -512,6 +559,7 @@ class ControlOutcomeTests(unittest.IsolatedAsyncioTestCase):
         deck = s.deck_runtime(); artifact = 'c' * 24
         rolled_back = 'The runtime did not discover the new profile. The change was rolled back.'
         with patch.object(deck, 'prepare_metadata', AsyncMock()), patch.object(deck, 'profile_spec', return_value={'id': 'deck-' + '1' * 16, 'machine': 'head'}), \
+             patch.object(deck, 'config_entry', return_value={}), \
              patch.object(deck, 'install_profile', AsyncMock(side_effect=Conflict(rolled_back))):
             operation = await deck.start_control('configure', {'artifactId': artifact, 'engine': 'llama.cpp', 'context': 8192})
             for _ in range(200):

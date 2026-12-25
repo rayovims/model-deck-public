@@ -15,6 +15,7 @@ import { Choice, CopyButton, EmptyView, Meter, Status } from './deck-controls';
 import { InstrumentRow, StateMark, type StateForm } from './instruments';
 import type { ConfirmAction } from './library';
 import { activeStatus, bytes, deckApi, rate } from '@/lib/deck-api';
+import { averageRate } from '@/lib/live-metrics';
 import {
   engineLabel,
   fleet,
@@ -178,7 +179,7 @@ const OPERATION_LABELS: Record<string, string> = {
   upscale: 'Upscaling',
 };
 
-function words(parts: string[]) {
+export function words(parts: string[]) {
   return parts.length > 1
     ? parts.slice(0, -1).join(', ') + ' and ' + parts.at(-1)
     : parts[0] || '';
@@ -208,7 +209,9 @@ function duty(machine: FleetMachine, known: Fleet) {
   if (machine.id === 'head' || machine.telemetry?.role.toLowerCase() === 'head')
     return `Runs Model Deck, chats, and ${engines.length ? words(engines) : 'llama.cpp and vLLM'} models.`;
   if (!machine.standalone)
-    return `Pairs with ${machineLabel('head', known)} for two-machine models.`;
+    return machine.group
+      ? `Pairs with ${machineLabel('head', known)} for two-machine models.`
+      : `Works with ${machineLabel('head', known)} on models that use more than two machines.`;
   if (engines.length) return `Runs ${words(engines)} models.`;
   return machine.kind === 'mac-studio'
     ? 'Runs MLX models.'
@@ -306,8 +309,7 @@ function machineFacts(machine: FleetMachine) {
       value: freeOf(reading.memoryAvailableGiB, reading.memoryTotalGiB),
       span: 'memory',
     });
-  // A Mac reports no GPU, temperature, power or link readings at all, so
-  // those rows are left out rather than shown empty.
+  // A reading this machine never sends has no row, rather than an empty one.
   if (reading && 'gpuUtilization' in reading)
     rows.push({
       name: 'GPU load',
@@ -507,14 +509,6 @@ function startOfToday() {
   const day = new Date();
   day.setHours(0, 0, 0, 0);
   return day.getTime() / 1000;
-}
-function average(values: (number | null | undefined)[]) {
-  const known = values.filter(
-    (value): value is number => value != null && Number.isFinite(value),
-  );
-  return known.length
-    ? known.reduce((sum, value) => sum + value, 0) / known.length
-    : null;
 }
 
 type DetailProps = {
@@ -790,7 +784,7 @@ function MachineDetail({
     .filter((m) => machine.standalone || m.nodes > 1)
     .sort((a, b) => Number(active(state, b)) - Number(active(state, a)));
   const modelsTitle = !group
-    ? `Models that run only on ${machine.label}`
+    ? `Models that ${machine.standalone ? 'run only on' : 'use'} ${machine.label}`
     : machine.standalone
       ? `Models on ${machine.label}`
       : `Models that need ${group.members.length === 2 ? 'both machines' : `all ${group.members.length} machines`}`;
@@ -800,7 +794,9 @@ function MachineDetail({
       ? 'Its profiles show once it wakes.'
       : group && !machine.standalone
         ? `No runtime profile needs ${group.members.length === 2 ? 'both machines' : 'all of them'} yet.`
-        : `No runtime profile runs only on ${machine.label} yet. Create one from a downloaded copy in Library.`;
+        : !machine.standalone
+          ? `${machine.label} runs no models by itself, and no runtime profile uses it yet.`
+          : `No runtime profile runs only on ${machine.label} yet. Create one from a downloaded copy in Library.`;
   const ownModels = new Set(
     state.models
       .filter((m) => modelMachineIds(m, known).includes(machine.id))
@@ -810,9 +806,7 @@ function MachineDetail({
   const todays = traces.filter(
     (t) => ownModels.has(t.model) && t.startedAt >= today,
   );
-  const generation = average(
-    todays.filter((t) => t.status === 'completed').map((t) => t.decodeTps),
-  );
+  const finished = todays.filter((t) => t.status === 'completed');
   const away =
     powerState === 'asleep'
       ? `${machine.label} is asleep. Wake it to use its models.`
@@ -1013,8 +1007,12 @@ function MachineDetail({
               value={count(todays.length, 'request', 'requests')}
             />
             <InstrumentRow
+              title="Average prefill"
+              value={rate(averageRate(finished, 'prefill'))}
+            />
+            <InstrumentRow
               title="Average generation"
-              value={rate(generation)}
+              value={rate(averageRate(finished, 'decode'))}
             />
           </div>
         </section>

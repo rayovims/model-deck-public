@@ -25,6 +25,31 @@ export function contextUse(trace: RequestTrace | null | undefined) {
     percent: (used / trace.contextTotal) * 100,
   };
 }
+/** Tokens over time across these requests, never a mean of their speeds. */
+export function averageRate(
+  traces: RequestTrace[],
+  phase: 'prefill' | 'decode',
+) {
+  let count = 0,
+    ms = 0;
+  for (const t of traces) {
+    count += t[`${phase}TokenSum`] || 0;
+    ms += t[`${phase}MsSum`] || 0;
+  }
+  return ms > 0 ? (count * 1000) / ms : null;
+}
+/** A request's prefill speed, or the least it was when a finished prompt had too few new tokens for one. */
+export function promptSpeed(trace: RequestTrace | null | undefined) {
+  if (trace?.promptTps != null)
+    return { value: trace.promptTps, atLeast: false };
+  return trace?.promptTpsAtLeast != null && trace.status !== 'processing'
+    ? { value: trace.promptTpsAtLeast, atLeast: true }
+    : null;
+}
+export function promptRate(trace: RequestTrace | null | undefined) {
+  const speed = promptSpeed(trace);
+  return speed && (speed.atLeast ? '≥ ' : '') + rate(speed.value);
+}
 export function outputTokens(trace: RequestTrace) {
   return trace.completionTokens ?? trace.generatedChunks ?? null;
 }
@@ -96,6 +121,7 @@ export function requestLog(
           t.promptProgress.processed >= t.promptProgress.total));
     if (promptDone) {
       const cache = t.promptProgress?.cache || t.cacheTokens || 0;
+      const speed = promptRate(t);
       lines.push({
         at: admitted + (t.ttftMs || 0) / 1000,
         id: t.id,
@@ -103,7 +129,7 @@ export function requestLog(
         text:
           `prompt ${tokens(t.promptTokens)} tokens` +
           (cache ? `, ${tokens(cache)} cached` : '') +
-          (t.promptTps != null ? ` at ${rate(t.promptTps)}` : ''),
+          (speed ? ` at ${speed}` : ''),
       });
     }
     if (t.ttftMs != null)

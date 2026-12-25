@@ -175,7 +175,7 @@
     width: 220px;
   }
   .model-table th:nth-child(6) {
-    width: 150px;
+    width: 170px;
   }
   .model-table tr {
     border: 0;
@@ -300,7 +300,7 @@
   }
   /* Narrow layouts keep the settings and remove controls in the row. */
   .library-list[data-row-controls] .model-table th:nth-child(6) {
-    width: 236px;
+    width: 250px;
   }
   .library-machine {
     padding: 0;
@@ -794,6 +794,9 @@
   @container library-groups (max-width: 899px) {
     .model-table th:nth-child(5) {
       width: 176px;
+    }
+    .library-stage .model-track {
+      min-width: 0;
     }
     .model-table :is(th, td):is(:nth-child(2), :nth-child(3), :nth-child(4)) {
       display: none;

@@ -32,7 +32,7 @@ A private cockpit over hardware the owner physically owns, not a hosted AI chat 
 
 - Downloads pin a Hugging Face revision, verify hashes, target one Spark, both, the Mac or the PC, pause, resume and delete partial files. GGUF discovery pairs vision projectors.
 - Runtime profiles: Parallel requests 1 to 16 (default 4); context changes reload that machine's runtime; per-model defaults for temperature, top P, output limit, seed and reasoning.
-- When a load needs memory, the owner picks which loaded models may unload. Nothing is preselected, and Cancel keeps both the loaded models and any unsent chat draft.
+- When a load needs memory, the owner picks which loaded models may unload. The dialog names the fewest that would make enough room. Nothing is preselected, and Cancel keeps both the loaded models and any unsent chat draft.
 - Chat: durable encrypted conversations, Markdown with tables and Copy code, up to four images on vision profiles, Web tools (12 calls over 8 turns), sources and citations, a per-conversation queue with Send and Remove on held rows, live prompt progress, generation rate and context share.
 - Developer: one dominant live generation rate, then dense facts, in-flight requests, a request log, a live request inspector, durable sessions with totals, and the OpenCode export.
 - Free up space reviews the exact copy, recovered space and affected profiles before deleting; protected launchers stay read-only.

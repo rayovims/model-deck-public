@@ -3,15 +3,18 @@ import contextlib
 import io
 import json
 import os
+import resource
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, PropertyMock, patch
 
 import httpx
@@ -625,6 +628,78 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await c.post('/api/show', json={'name': 'x'})).status_code, 200)
         self.assertEqual(self.calls[-1], s.LLAMA + '/api/show')
 
+    async def test_the_ollama_program_finds_the_server_it_asks_for_before_every_command(self):
+        async with httpx.AsyncClient(transport=self.transport, base_url='http://test:11434') as c:
+            for method in ('HEAD', 'GET'):
+                self.assertEqual((await c.request(method, '/')).status_code, 200, method)
+        self.assertEqual(self.calls, [s.OLLAMA + '/'] * 2)
+        async with httpx.AsyncClient(transport=self.transport, base_url='http://test:9292') as c:
+            self.assertEqual((await c.head('/')).status_code, 404)  # The other gateway has its own page there.
+        self.assertEqual(len(self.calls), 2)
+
+    async def test_an_ollama_model_goes_by_its_name_alone(self):
+        """`ollama run qwen3` sends the name as it was typed, and Ollama reads it as qwen3:latest."""
+        def upstream(req):
+            self.calls.append(str(req.url))
+            if req.url.path == '/api/chat': return httpx.Response(200, json={'message': {'content': json.loads(req.content)['model']}, 'done': True})
+            return httpx.Response(200, json={'models': [{'name': m, 'model': m} for m in ('qwen3:latest', 'llama3.2:1b', 'localhost:5000/mine:latest')], 'running': []})
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        async with httpx.AsyncClient(transport=self.transport, base_url='http://test:11434') as c:
+            answers = [await c.post('/api/chat', json={'model': m, 'messages': [], 'stream': False})
+                       for m in ('qwen3', 'qwen3:latest', 'llama3.2:1b', 'llama3.2', 'localhost:5000/mine')]
+        self.assertEqual([r.status_code for r in answers], [200, 200, 200, 409, 200])
+        self.assertEqual(answers[0].json()['message']['content'], 'qwen3')
+        # A registry's port is no tag. Ollama holds all three, so none of them unloads llama-swap's models.
+        self.assertFalse(any(call.endswith('/api/models/unload') for call in self.calls), self.calls)
+        rows = [r['model'] for r in s.deck_runtime().db.all('requests') if r['status'] == 'completed']
+        self.assertEqual(sorted(rows), ['llama3.2:1b', 'localhost:5000/mine:latest', 'qwen3:latest', 'qwen3:latest'])
+
+    async def test_ollamas_reason_for_a_refusal_is_passed_on(self):
+        """Its error is a sentence, not an object as every other runtime's. Its words for a model without tools were left out."""
+        def upstream(req):
+            if req.url.path == '/api/chat': return httpx.Response(400, json={'error': 'registry.ollama.ai/library/smollm2:360m does not support tools'})
+            return httpx.Response(200, json={'models': [{'name': 'smollm2:360m', 'model': 'smollm2:360m'}], 'running': []})
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        async with httpx.AsyncClient(transport=self.transport, base_url='http://test:11434') as c:
+            for stream in (True, False):
+                r = await c.post('/api/chat', json={'model': 'smollm2:360m', 'messages': [], 'stream': stream})
+                self.assertIn('The model rejected the request: registry.ollama.ai[path]:360m does not support tools', r.text)
+
+    async def test_ollamas_reason_is_passed_on_from_its_openai_routes_too(self):
+        """There its error is an object, as every other runtime's."""
+        said = 'registry.ollama.ai/library/smollm2:360m does not support tools'
+
+        def upstream(req):
+            if req.url.path.startswith('/v1/'): return httpx.Response(400, json={'error': {'message': said, 'type': 'invalid_request_error', 'param': None, 'code': None}})
+            return httpx.Response(200, json={'models': [{'name': 'smollm2:360m', 'model': 'smollm2:360m'}], 'running': []})
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        asks = {'/v1/messages': {'max_tokens': 9, 'messages': [{'role': 'user', 'content': 'hi'}]}, '/v1/chat/completions': {'messages': []}, '/v1/completions': {'prompt': 'hi'}}
+        async with httpx.AsyncClient(transport=self.transport, base_url='http://test:11434') as c:
+            for path, ask in asks.items():
+                for stream in (True, False):
+                    with self.subTest(path, stream=stream):
+                        r = await c.post(path, json={'model': 'smollm2:360m', **ask, 'stream': stream})
+                        self.assertIn('The model rejected the request: registry.ollama.ai[path]:360m does not support tools', r.text)
+
+    async def test_every_line_of_ollamas_stream_can_be_read(self):
+        """The ollama program and its Python library read each line as JSON. A blank one ended the reply with an empty error, so
+        a model that took over 10 seconds to load or to read its prompt never answered."""
+        lines = b'{"message":{"role":"assistant","content":"Hello"},"done":false}\n{"message":{"content":""},"done":true}\n'
+
+        def upstream(req):
+            if req.url.path == '/api/chat': return httpx.Response(200, stream=support.Chunks([lines[:50], lines[50:]]))
+            return httpx.Response(200, json={'models': [{'name': 'qwen3:32b', 'model': 'qwen3:32b'}], 'running': []})
+        await s.RT.http.aclose()
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        async with httpx.AsyncClient(transport=self.transport, base_url='http://test:11434') as c:
+            with patch.object(s, 'KEEPALIVE_SECONDS', .001):
+                r = await c.post('/api/chat', json={'model': 'qwen3:32b', 'messages': [{'role': 'user', 'content': 'hi'}]})
+        self.assertEqual([json.loads(line)['message']['content'] for line in r.text.splitlines()], ['Hello', ''])
+        self.assertIn(' ', r.text[:1])  # The keep-alive went out.
+
     async def test_without_ollama_its_listener_port_is_just_the_gateway(self):
         support.configure(self.tmp.name, head={'ollamaUrl': None})
         async with httpx.AsyncClient(transport=self.transport, base_url='http://test:11434') as c:
@@ -706,13 +781,42 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         await self.admitted(MODEL, 'llama')
         self.assertIn(s.OLLAMA + '/api/generate', self.calls)
 
-    async def test_typical_load_seconds_prefers_measurements_then_profiles_then_a_default(self):
+    async def test_typical_load_seconds_prefers_measurements_then_profiles_and_never_makes_one_up(self):
         self.assertEqual(s.typical_load_seconds(MODEL), 324)
-        self.assertEqual(s.typical_load_seconds('unknown-model'), s.DEFAULT_LOAD_SECONDS)
+        self.assertIsNone(s.typical_load_seconds('unknown-model'))
         for seconds in (200, 210, 220): s.DB.record_load(MODEL, seconds)
         self.assertEqual(s.typical_load_seconds(MODEL), 210)
         models = (await self.client.get('/bridge/model-deck/state')).json()['models']
         self.assertEqual({m['id']: m['typicalLoadSeconds'] for m in models}, {MODEL: 210, SINGLE: 126})
+
+    async def test_times_an_older_server_took_give_way_to_the_first_true_one(self):
+        """Until 2.3.13 a load was timed until its runtime's check passed: DeepSeek counted 5 s 21 times and once the 33 s it needs."""
+        def older(*seconds):
+            s.DB.execute('DELETE FROM load_times')
+            s.DB.load_times.clear()
+            for n in seconds: s.DB.execute('INSERT INTO load_times(model,seconds,at) VALUES(?,?,?)', (MODEL, n, 1))
+            return s.typical_load_seconds(MODEL)
+        self.assertEqual(older(5, 5, 5, 5, 33), 33)
+        self.assertEqual(older(462, 455, 470), 470)
+        self.assertEqual(older(5, 6, 5, 2), 324)  # 105 GiB in 6 s: no disk here reads that fast.
+        s.DB.record_load(MODEL, 28)
+        self.assertEqual(s.typical_load_seconds(MODEL), 28)
+        s.DB.record_load(MODEL, 1, answered=False)
+        self.assertEqual(s.typical_load_seconds(MODEL), 28)
+
+    def test_a_database_of_an_older_server_gains_the_mark_and_keeps_its_loads(self):
+        path = Path(self.tmp.name) / 'older.sqlite'
+        with contextlib.closing(sqlite3.connect(path)) as db, db:
+            db.execute('CREATE TABLE load_times (id INTEGER PRIMARY KEY AUTOINCREMENT, model TEXT NOT NULL, seconds INTEGER NOT NULL, at INTEGER NOT NULL)')
+            db.execute("INSERT INTO load_times(model,seconds,at) VALUES('m',40,7)")
+        for _ in range(2):
+            store = s.Store(path)
+            self.assertEqual(store.typical_load_seconds('m'), 40)
+        self.assertEqual(store.load_history()['m'][:2], (7, 7))
+        # The server before this one still writes its rows after a step back.
+        store.execute('INSERT INTO load_times(model,seconds,at) VALUES(?,?,?)', ('m', 50, 8))
+        store.record_load('m', 60)
+        self.assertEqual(store.typical_load_seconds('m'), 60)
 
     async def test_standalone_load_does_not_follow_head_memory(self):
         with patch.object(s, 'swap_base', return_value='standalone'), patch.object(s, 'available_gib') as memory, patch.object(s, 'watch_load_logs', AsyncMock()):
@@ -743,6 +847,19 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(s.load_progress()); self.assertIsNone(s.RT.load)
         self.assertEqual(len(s.DB.query('SELECT id FROM load_times')), 1)
         self.assertIsNone(s.end_load(MODEL))
+
+    async def test_a_load_nobody_has_timed_shows_only_what_is_known(self):
+        with patch.dict(s.PROFILES[MODEL], typicalLoadSeconds=None), patch.object(s, 'available_gib', lambda: 200.0), patch.object(s, 'watch_load_logs', AsyncMock()):
+            load = s.begin_load(MODEL)
+            load['began'] -= 40
+            self.assertEqual(s.load_progress(), {'model': MODEL, 'fraction': 0, 'elapsedSeconds': 40, 'typicalSeconds': 0, 'source': 'time'})
+            state = (await self.client.get('/bridge/model-deck/state')).json()
+            # The iPhone app reads both as numbers and drops the whole state over a null.
+            self.assertEqual((state['loading']['fraction'], state['loading']['typicalSeconds']), (0, 0))
+            self.assertIsNone({m['id']: m['typicalLoadSeconds'] for m in state['models']}[MODEL])
+            load['log'] = .3
+            self.assertEqual((s.load_progress()['fraction'], s.load_progress()['source']), (.3, 'log'))
+            s.end_load(MODEL, record=False)
 
     async def test_llama_swap_log_hints_are_optional_and_never_fail_a_load(self):
         load = s.begin_load(MODEL)
@@ -853,6 +970,21 @@ class Endless(httpx.AsyncByteStream):
         yield b'data: {"type":"modelStatus","data":"{}"}\n\n'
         await self.closed.wait()
     async def aclose(self): self.closed.set()
+
+
+class StayInMemoryTests(unittest.TestCase):
+    def locked(self, limit, platform='linux'):
+        """The flags the server locked its memory with, on a host with this limit."""
+        flags = []
+        with (patch.object(s.sys, 'platform', platform), patch('resource.getrlimit', return_value=(limit, limit)),
+              patch('ctypes.CDLL', return_value=SimpleNamespace(mlockall=lambda given: flags.append(given) or 0))):
+            s.stay_in_memory()
+        return flags
+
+    def test_the_server_locks_its_memory_only_where_that_cannot_refuse_it_more(self):
+        self.assertEqual(self.locked(resource.RLIM_INFINITY), [7])  # MCL_CURRENT, MCL_FUTURE and MCL_ONFAULT.
+        self.assertEqual(self.locked(8 << 20), [])
+        self.assertEqual(self.locked(resource.RLIM_INFINITY, 'darwin'), [])
 
 
 class ShutdownTests(unittest.IsolatedAsyncioTestCase):
@@ -1079,7 +1211,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_catalog_entries_are_validated(self):
         good = support.CATALOG['models'][SINGLE]
-        for entry, pattern in (({**good, 'engine': 'magic'}, 'engine'), ({**good, 'profile': {**good['profile'], 'nodes': 3}}, 'nodes'),
+        for entry, pattern in (({**good, 'engine': 'magic'}, 'engine'), ({**good, 'profile': {**good['profile'], 'nodes': 0}}, 'nodes'),
                                ({**good, 'surprise': True}, 'profile and optionally'), ({**good, 'storage': {'paths': ['/abs'], 'launcherSha256': 'a' * 64}}, 'storage'),
                                ({'profile': {**good['profile'], 'sourceModel': 'missing'}}, 'sourceModel')):
             with self.subTest(entry=entry), self.assertRaisesRegex(support.config.ConfigError, pattern):

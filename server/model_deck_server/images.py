@@ -1,4 +1,4 @@
-"""Validated inline images for owner chat only; never fetch image URLs."""
+"""Images in chat messages: owner chat's are validated inline, an agent's are fitted to its model. Never fetch image URLs."""
 import base64
 import binascii
 import io
@@ -9,6 +9,23 @@ from .store import Conflict
 
 MAX_IMAGE_BYTES = 1024 * 1024
 MAX_IMAGES = 4
+# For the model to read: agents that check their own screenshots reported visual checks of pictures they never got.
+NOT_SEEN = '[An image was here, left out because this model cannot read images. Say that you have not seen it.]'
+
+
+def fit_images(messages, vision, limit=None):
+    """Turns the images a model cannot take into text: every one without vision, else all but the newest `limit`. A
+    backend refuses a whole request over them, and an agent's history keeps every screenshot it ever read."""
+    kept = 0
+    for message in reversed(messages if isinstance(messages, list) else []):
+        content = message.get('content') if isinstance(message, dict) else None
+        for index in reversed(range(len(content) if isinstance(content, list) else 0)):
+            if not isinstance(content[index], dict) or content[index].get('type') != 'image_url':
+                continue
+            if vision and (limit is None or kept < limit):
+                kept += 1
+            else:
+                content[index] = {'type': 'text', 'text': f'[An earlier image, left out: this model reads at most {limit} per request.]' if vision else NOT_SEEN}
 
 
 def validate_images(images):

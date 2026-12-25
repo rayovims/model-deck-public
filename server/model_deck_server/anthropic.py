@@ -6,8 +6,9 @@ client, and the chat stream is rewritten as the Messages events Claude reads."""
 import json
 import uuid
 
+from .images import NOT_SEEN, fit_images
 from .prefill import StreamMeasurements
-from .responses import nearest_effort
+from .responses import call_piece, counted, event_of, lost_call, nearest_effort, refusal
 from .store import Conflict
 
 
@@ -48,9 +49,11 @@ def joined_text(content):
         elif block.get('type') == 'tool_result':
             parts.append(joined_text(block.get('content')))
         elif block.get('type') == 'image':
-            parts.append('[image]')
+            parts.append(NOT_SEEN)
         elif block.get('type') == 'document':
             parts.append('[document]')
+        elif block.get('type') == 'tool_reference':  # Found by Claude Code's ToolSearch. The tool itself is in the request's list from now on.
+            parts.append(f"{block.get('tool_name')} is loaded. You can call it now.")
     return '\n\n'.join(part for part in parts if part)
 
 
@@ -137,7 +140,7 @@ def tool_result_message(block, vision):
     """A tool_result as a chat tool message, and the images it holds when the model can read them.
 
     Chat templates take images only in user messages, so a vision model gets them in the user message after the
-    tool results. Claude Code's Read returns a picture this way; without this the model saw only "[image]"."""
+    tool results. Claude Code's Read returns a picture this way."""
     if not block.get('tool_use_id'):
         raise Conflict('A tool_result needs its tool_use_id.')
     result = content_blocks(block.get('content'))
@@ -147,41 +150,6 @@ def tool_result_message(block, vision):
         note = 'The image is' if len(images) == 1 else f'The {len(images)} images are'
         text = '\n\n'.join(part for part in (text, f'[{note} in the next user message.]') if part)
     return {'role': 'tool', 'tool_call_id': block['tool_use_id'], 'content': text}, images
-
-
-def current_turn_has_images(messages):
-    """Check the latest user turn even if context reminders or an assistant prefill follow it."""
-    in_turn = False
-    for item in reversed(messages):
-        if in_turn and item.get('role') == 'assistant':
-            break
-        if item.get('role') != 'user':
-            continue
-        in_turn = True
-        for block in content_blocks(item.get('content')):
-            if block.get('type') == 'image':
-                return True
-            if block.get('type') == 'tool_result':
-                if any(part.get('type') == 'image' for part in content_blocks(block.get('content'))):
-                    return True
-    return False
-
-
-def keep_newest_images(messages, limit):
-    """Leaves the newest `limit` images in place and turns older ones into text: a backend refuses a whole request
-    over its image limit, and an agent's history keeps every screenshot it ever read."""
-    kept = 0
-    for message in reversed(messages):
-        content = message.get('content')
-        if not isinstance(content, list):
-            continue
-        for index in range(len(content) - 1, -1, -1):
-            if content[index].get('type') != 'image_url':
-                continue
-            if kept < limit:
-                kept += 1
-            else:
-                content[index] = {'type': 'text', 'text': f'[An earlier image, left out: this model reads at most {limit} per request.]'}
 
 
 def chat_request(payload, context, effort_levels, vision=False, max_images=None):
@@ -210,8 +178,6 @@ def chat_request(payload, context, effort_levels, vision=False, max_images=None)
         chat['messages'] = [{'role': 'system', 'content': system}]
     else:
         chat['messages'] = []
-    if max_images == 0 and current_turn_has_images(payload.get('messages') or []):
-        raise Conflict('This profile has image input disabled. Choose a vision profile or continue without the image.')
     for item in payload.get('messages') or []:
         role = item.get('role')
         blocks = content_blocks(item.get('content'))
@@ -266,8 +232,7 @@ def chat_request(payload, context, effort_levels, vision=False, max_images=None)
                 chat['messages'].append({'role': 'user', 'content': text})
         else:
             raise Conflict(f'Unknown message role {role!r}.')
-    if max_images is not None:
-        keep_newest_images(chat['messages'], max_images)
+    fit_images(chat['messages'], vision, max_images)
     functions =[{'type': 'function', 'function': {'name': tool['name'], 'description': tool.get('description', ''),
                                                   'parameters': tool.get('input_schema') or {'type': 'object', 'properties': {}}}}
                  for tool in payload.get('tools') or [] if isinstance(tool, dict) and tool.get('name')]
@@ -277,6 +242,23 @@ def chat_request(payload, context, effort_levels, vision=False, max_images=None)
     if choice is not None:
         chat['tool_choice'] = choice
     return chat
+
+
+IMAGE_TOKENS = 1600  # About what a vision model reads for a screenshot; its base64 would count for fifty times that.
+
+
+def estimated_tokens(chat):
+    """A chat request's prompt at about four characters a token, for a runtime that does not count."""
+    images = 0
+    messages = []
+    for message in chat['messages']:
+        content = message.get('content')
+        if isinstance(content, list):
+            words = [part for part in content if part['type'] != 'image_url']
+            images += len(content) - len(words)
+            message = {**message, 'content': words}
+        messages.append(message)
+    return max(1, len(json.dumps([messages, chat.get('tools', [])])) // 4 + images * IMAGE_TOKENS)
 
 
 class Incomplete(Exception):
@@ -298,35 +280,45 @@ def message_response(completion, model):
         content.append({'type': 'text', 'text': message['content']})
     for call in message.get('tool_calls') or []:
         function = call.get('function') or {}
-        try:
-            arguments = json.loads(function.get('arguments') or '{}')
-        except ValueError:
-            arguments = {}
+        arguments = function.get('arguments') or {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except ValueError:
+                arguments = {}
         content.append({'type': 'tool_use', 'id': call.get('id') or new_id('toolu'),
                         'name': function.get('name'), 'input': arguments})
-    stop = {'stop': 'end_turn', 'length': 'max_tokens', 'tool_calls': 'tool_use'}.get(choice.get('finish_reason') or 'stop', 'end_turn')
-    usage = completion.get('usage') or {}
-    cached = cached_tokens(usage, completion.get('timings'))
-    prompt = usage.get('prompt_tokens', 0)
-    message_usage = {'input_tokens': prompt - (cached or 0), 'output_tokens': usage.get('completion_tokens', 0)}
-    if cached is not None:
-        message_usage['cache_read_input_tokens'] = cached
+    measurements = StreamMeasurements()
+    measurements.observe(completion)
     return {'id': new_id('msg'), 'type': 'message', 'role': 'assistant', 'model': model, 'content': content,
-            'stop_reason': stop, 'stop_sequence': None, 'usage': message_usage,
+            'stop_reason': stop_reason(choice.get('finish_reason'), message.get('tool_calls')), 'stop_sequence': None, 'usage': {'input_tokens': 0, **message_usage(measurements, completion.get('usage'))},
             **({'tensorfold': completion['tensorfold']} if isinstance(completion.get('tensorfold'), dict) else {})}
 
 
-def cached_tokens(usage, timings):
-    """The prompt tokens the backend reused from its cache, or None when it doesn't say. Anthropic's usage counts them
-    apart from input_tokens (cache_read_input_tokens), so clients can tell processed prompt tokens from reused ones."""
-    details = usage.get('prompt_tokens_details')
-    cached = details.get('cached_tokens') if isinstance(details, dict) else None
-    if cached is None and isinstance(timings, dict):
-        cached = timings.get('cache_n')
-    prompt = usage.get('prompt_tokens')
-    if not isinstance(cached, int) or isinstance(cached, bool) or not isinstance(prompt, int) or not 0 <= cached <= prompt:
-        return None
-    return cached
+def stop_reason(finish, calls):
+    """Why a reply ended, in Anthropic's words. Some runtimes end one that calls tools with a plain stop."""
+    if finish in (None, 'stop') and calls:
+        return 'tool_use'
+    return {'length': 'max_tokens', 'tool_calls': 'tool_use'}.get(finish, 'end_turn')
+
+
+def message_usage(measurements, usage):
+    """The reply's token counts as Anthropic gives them: the prompt tokens reused from the cache apart from the ones
+    read (input_tokens), so clients can tell the two. What the runtime did not say is left out."""
+    prompt, cached, output = measurements.counts(usage)
+    counts = {'output_tokens': output or 0}
+    if prompt is not None:
+        counts['input_tokens'] = prompt - (cached or 0)
+    if cached is not None:
+        counts['cache_read_input_tokens'] = cached
+    return counts
+
+
+def refused(error):
+    """An error's message for Claude Code. It compacts a conversation that has become too long by itself once it reads these
+    words of Anthropic's. It knows llama.cpp's, vLLM's and SGLang's too, but not oMLX's."""
+    message = error.get('message') or 'The model connection ended.'
+    return 'Prompt is too long. ' + message if refusal(error) == 'context_length_exceeded' else message
 
 
 class Stream:
@@ -338,13 +330,14 @@ class Stream:
         self.tail = b''
         self.index = 0
         self.open = None  # the block currently receiving deltas: ('thinking'|'text', index) or ('tool', index, call_index)
-        self.calls = {}  # OpenAI tool-call index -> Anthropic block index
+        self.calls = []  # the reply's tool calls, each with the 'block' it is written to once it has a name
         self.usage = None
         self.measurements = StreamMeasurements()
         self.timing = None  # TensorFold's timing block, passed on in message_delta for clients that meter replies.
         self.finish = None
         self.done = False  # The stream's own end, data: [DONE], which a cut stream never sends.
         self.failure = None
+        self.lost = False  # Whether a line of the chat stream could not be read.
 
     def event(self, kind, data):
         return f'event: {kind}\ndata: {json.dumps(data)}\n\n'.encode()
@@ -371,10 +364,12 @@ class Stream:
         if self.failure:
             return []
         if data.get('error'):
-            self.failure = data['error']
+            self.failure = data['error'] if isinstance(data['error'], dict) else {'message': str(data['error'])}
             return [self.error_event()]
-        if data.get('usage'):
-            self.usage = data['usage']
+        self.failure = lost_call(self, data)
+        if self.failure:
+            return [self.error_event()]
+        self.usage = counted(self.usage, data)
         if isinstance(data.get('tensorfold'), dict):
             self.timing = data['tensorfold']
         out = []
@@ -398,17 +393,16 @@ class Stream:
                     self.open = ('text', index)
                 out.append(self.event('content_block_delta', {'type': 'content_block_delta', 'index': self.open[1],
                                                               'delta': {'type': 'text_delta', 'text': text}}))
-            for call in delta.get('tool_calls') or []:
-                call_index = call.get('index', 0)
-                if call_index not in self.calls:
-                    started, index = self.block_start({'type': 'tool_use', 'id': call.get('id') or new_id('toolu'),
-                                                       'name': (call.get('function') or {}).get('name') or '', 'input': {}})
+            for piece in delta.get('tool_calls') or []:
+                call, fragment = call_piece(self.calls, piece)
+                if 'block' not in call and call['name']:
+                    started, call['block'] = self.block_start({'type': 'tool_use', 'id': call['id'] or new_id('toolu'),
+                                                               'name': call['name'], 'input': {}})
                     out += started
-                    self.open = ('tool', index)
-                    self.calls[call_index] = index
-                fragment = (call.get('function') or {}).get('arguments')
-                if fragment:
-                    out.append(self.event('content_block_delta', {'type': 'content_block_delta', 'index': self.calls[call_index],
+                    self.open = ('tool', call['block'])
+                    fragment = call['arguments']
+                if fragment and 'block' in call:
+                    out.append(self.event('content_block_delta', {'type': 'content_block_delta', 'index': call['block'],
                                                                   'delta': {'type': 'input_json_delta', 'partial_json': fragment}}))
             if choice.get('finish_reason'):
                 self.finish = choice['finish_reason']
@@ -416,11 +410,9 @@ class Stream:
 
     def error_event(self):
         failure = self.failure or {}
-        # A memory choice waits on the owner, so it must not read as a passing error Claude Code retries.
-        kind = 'invalid_request_error' if failure.get('code') == 'unload_required' else 'api_error'
-        return self.event('error', {'type': 'error', 'error': {'type': kind,
-                                                               'message': failure.get('message', 'The model connection ended.'),
-                                                               'code': failure.get('code')}})
+        # A memory choice waits on the owner and a refusal stands, so neither must read as a passing error Claude Code retries.
+        kind = 'invalid_request_error' if failure.get('code') == 'unload_required' or refusal(failure) else 'api_error'
+        return self.event('error', {'type': 'error', 'error': {'type': kind, 'message': refused(failure), 'code': failure.get('code')}})
 
     def feed(self, data):
         """Messages events for the next bytes of the chat stream.
@@ -440,29 +432,24 @@ class Stream:
             elif line.startswith(b'data:') and line[5:].strip() == b'[DONE]':
                 self.done = True
             elif line.startswith(b'data:'):
-                out += self.chunk(json.loads(line[5:]))
+                event = event_of(line)
+                self.lost = self.lost or event is None
+                out += self.chunk(event or {})
                 if self.failure:
                     break
         return out
 
     def close(self):
-        if not self.failure and self.finish is None and not self.done:
+        if self.failure:
+            return []  # Its event has gone out.
+        if self.finish is None and not self.done:
             # The stream stopped before it ended: an unload or a stopped runtime closes it cleanly. A runtime that names
             # no finish reason but sends the stream's end finished normally.
             self.failure = {'message': 'The model connection ended before the reply finished. Retry shortly.', 'code': 'upstream_unavailable'}
-        if self.failure:
             return [self.error_event()]
-        stop_reason = {'stop': 'end_turn', 'length': 'max_tokens', 'tool_calls': 'tool_use'}.get(self.finish or 'stop', 'end_turn')
-        usage = self.usage or {}
         out = self.stop_block()
-        delta = {'stop_reason': stop_reason, 'stop_sequence': None}
-        output = {'output_tokens': usage.get('completion_tokens', 0)}
-        if usage.get('prompt_tokens') is not None:
-            cached = cached_tokens(usage, self.measurements.timings)
-            output['input_tokens'] = usage['prompt_tokens'] - (cached or 0)
-            if cached is not None:
-                output['cache_read_input_tokens'] = cached
-        event = {'type': 'message_delta', 'delta': delta, 'usage': output}
+        event = {'type': 'message_delta', 'delta': {'stop_reason': stop_reason(self.finish, self.calls), 'stop_sequence': None},
+                 'usage': message_usage(self.measurements, self.usage)}
         if self.measurements.timings:
             event['timings'] = self.measurements.timings
         if self.timing:

@@ -132,6 +132,7 @@ class Comfy:
         self.rows = {}
         self.lock = asyncio.Lock()
         self.task = None
+        self.asking = {}  # The probes a request did not wait for, by instance.
         self.due = 0
         self.configured = {r["id"] for r in configured}
         self.last_busy = set()
@@ -382,9 +383,15 @@ class Comfy:
         """The machine's reachable instances, which the Machines view offers to unload."""
         return [{k: row[k] for k in ("id", "name", "running", "queued")} for row in self.rows.values() if row["machine"] == machine and row["online"]]
 
-    async def refuse(self, lane, reject=True):
+    async def refuse(self, lane, reject=True, loaded=False):
+        """loaded: a request to a model already in memory. It does not wait for an instance that gave no answer last time, which
+        is asked beside it: a Windows PC drops what is sent to a closed port, and then a probe takes its whole 3 seconds."""
         relevant = [i for i in self.instances.values() if lane in ("", self.lane(i)) and (i["id"] in self.rows or i["id"] in self.configured)]
-        await asyncio.gather(*(self.probe(i, nodes=False) for i in relevant))
+        silent = [i["id"] for i in relevant if loaded and not self.rows.get(i["id"], {}).get("online")]
+        for ident in set(silent) - set(self.asking):
+            self.asking[ident] = asyncio.create_task(self.probe(self.instances[ident], nodes=False))
+            self.asking[ident].add_done_callback(lambda _, ident=ident: self.asking.pop(ident))
+        await asyncio.gather(*(self.probe(i, nodes=False) for i in relevant if i["id"] not in silent))
         if reject and self.busy(lane):
             raise Conflict("ComfyUI has running or queued work on this machine. Wait for it to finish before changing models.")
 

@@ -9,8 +9,9 @@ import secrets
 import shlex
 import shutil
 import time
+import httpx
 import yaml
-from . import ninfer as deck_ninfer
+from . import fleetview, ninfer as deck_ninfer
 from .capabilities import artifact_capabilities, json_file
 from .fleet import ENGINES, NVIDIA_KINDS
 from pathlib import Path
@@ -18,8 +19,11 @@ from urllib.parse import quote
 from helpers.deck_transfer import inside
 from .store import Conflict
 from .tasks import OwnedTask
-from .residency import ResidentModels, Unreached
+from .residency import Answering, ResidentModels, Unreached, WouldUnload, joined
 from . import recipes
+
+
+REREAD_SECONDS = 3  # How long an operation that is done waits for the lists to know it. A machine that is awake answers in milliseconds.
 
 
 class RuntimeControls(ResidentModels):
@@ -30,7 +34,12 @@ class RuntimeControls(ResidentModels):
             if not re.fullmatch(r"deck-[a-f0-9]{16}", ident) or ident in self.s.PROFILES:
                 continue
             profile = {k: row["profile"][k] for k in ("context", "nodes", "concurrency", "format", "ttl", "memoryGiB") if k in row["profile"]}
-            profile.update(diagnostic=True, concurrency=row.get("parallel", 1), nodes=1, ttl=0 if self.resident_models else 900,
+            # A profile made here from a download starts one process on one machine, whatever its row says; only a
+            # verified recipe below spans two. A row without a download runs the owner's launcher or a copy of a
+            # catalog model's, and says how many Sparks that takes.
+            nodes = profile.get("nodes")
+            spans = not row.get("artifactId") and row.get("machine", "head") == "head" and type(nodes) is int and nodes > 1
+            profile.update(diagnostic=True, concurrency=row.get("parallel", 1), nodes=nodes if spans else 1, ttl=0 if self.resident_models else 900,
                            machine=row.get("machine", "head"))
             if row.get('engine') == 'ninfer':
                 profile['ninferDevice'] = row['ninfer']['device']
@@ -67,6 +76,42 @@ class RuntimeControls(ResidentModels):
         if lane is None: return True
         return await self.s.unload_machine(lane)
 
+    async def agree_to_reload(self, kind, data, lane, agreed):
+        """Refuse a change whose reload would stop a loaded model the owner has not agreed to lose. The changed
+        profile's own model goes with the change; the model a new profile copies does not."""
+        record = self.s.FLEET.by_id.get(lane)
+        if record is None: return  # A files-only operation, or a machine that left the registry.
+        model = data.get("model", "")
+        own = self.deletion_preview(data["token"])["profiles"] if kind == "delete-storage" else [model] if self.db.get("profiles", model) else []
+        try:
+            entries = await self.s.swap_entries(record["swapUrl"] if record["role"] == "standalone" else self.s.LLAMA)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            return  # Nothing runs there. The change itself ends on the same refusal and says so.
+        except (httpx.HTTPError, ValueError):
+            raise Conflict(f"{self.s.sentence_start(self.s.machine_name(lane))} did not say which models it runs, so nothing on it was changed. Try again.")
+        others = [r["model"] for r in entries if r["model"] not in own]
+        if set(others) - set(agreed):
+            names = self.model_names(others)
+            # An app that cannot ask shows these words as they are, cut off after 500 characters: what to do comes first.
+            raise WouldUnload(f"Unload {joined(names)} first, then try again. This change restarts the model runtime on {self.s.machine_name(lane)}, "
+                              f"which would stop {'it' if len(others) == 1 else 'them'}. Nothing was changed.",
+                              [{"id": model, "name": name} for model, name in zip(others, names)])
+
+    def installed(self, data):
+        """Whether the head already runs this profile exactly as saved, so that saving it again needs no reload."""
+        row = self.profile_spec(data)
+        path = self.config_dir / (row["id"] + ".yaml")
+        return (row.get("machine", "head") == "head" and self.db.get("profiles", row["id"]) is not None and path.exists()
+                and path.read_text() == json.dumps(self.config_entry(row), indent=2))
+
+    async def read_again(self, lane):
+        """Have the lists read a Mac or PC anew once its runtime changed. They show its last answer, which may be from
+        before, and the catalog would keep that for its five seconds."""
+        machines = [m for m in self.s.FLEET.standalone if lane in ("", m["id"])]
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(REREAD_SECONDS):
+                await fleetview.refresh(self.s.RT.http, machines, self.s.reachable, self.s.RT.views)
+
     async def begin_control(self, kind, model="", lane=""):
         async with self.s.RT.lock:
             self.s.assert_lane(lane)
@@ -78,8 +123,7 @@ class RuntimeControls(ResidentModels):
             if any(v.get("cold") and not v.get("queued") for v in entries.values()):
                 raise Conflict("A model is loading for a request. Wait for it to finish.")
             if self.s.lane_entries(lane):
-                raise Conflict(f"A request is running on {self.s.machine_name(lane)}. This operation needs that machine to itself; wait for it to finish."
-                               if lane else "A request is running. This operation needs every machine to itself; wait for it to finish.")
+                raise Answering(self.answering_words(lane))
             deadline = time.time() + self.s.LOAD_TIMEOUT
             ident = secrets.token_hex(12)
             # A restart that cuts this operation short reads the marker to know which machine it was changing.
@@ -89,6 +133,10 @@ class RuntimeControls(ResidentModels):
             return ident, deadline
 
     async def start_control(self, kind, data):
+        agreed = data.get("unloads", [])
+        if not isinstance(agreed, list) or not all(isinstance(m, str) for m in agreed):
+            raise Conflict("List the ids of the loaded models this change may unload.")
+        data = {k: v for k, v in data.items() if k != "unloads"}
         model = data.get("model", "")
         if kind == "load":
             match = await self.s.require_model(model)
@@ -98,7 +146,7 @@ class RuntimeControls(ResidentModels):
         elif kind == "configure":
             if model: await self.s.require_model(model)
             await self.prepare_metadata(data)
-            self.profile_spec(data)
+            self.config_entry(self.profile_spec(data))
         elif kind == "remove-profile" and not self.db.get("profiles", model):
             raise Conflict("Only Model Deck profiles can be removed here.")
         elif kind == "delete-download":
@@ -115,16 +163,32 @@ class RuntimeControls(ResidentModels):
         elif kind not in ("unload", "configure", "remove-profile"):
             raise Conflict("Invalid model operation.")
         lane = self.control_lane(kind, data, model)
+        if kind == "unload" and await self.stop_waiting(model):
+            self.s.assert_lane(lane)
+            ident, at = secrets.token_hex(12), time.time()
+            self.operations[ident] = {"id": ident, "kind": kind, "model": model, "status": "completed", "startedAt": at, "completedAt": at, "error": None}
+            self.s.RT.catalog_at = 0
+            self.s.DB.audit("deck.control-completed", model, kind)
+            self.db.put("operations", f"{kind}:{model}", self.operations[ident])
+            return self.operations[ident]
         if kind in ("load", "configure") and self.studio:
             self.studio.refuse(lane)
         await self.comfy.refuse(lane)
-        ident, deadline = await self.begin_control(kind, model, lane)
+        try:
+            ident, deadline = await self.begin_control(kind, model, lane)
+        except Answering:
+            # What would have to go is worth knowing now, though nothing is unloaded until these requests are done.
+            if kind == "load" and self.resident_models and not data.get("unloadChoice"):
+                await self.prepare_resident(model, None)
+            raise
         if data.get("artifactId"):
             # A new profile has no model id yet: the download it is made from is how the app finds this operation.
             self.operations[ident]["artifactId"] = data["artifactId"]
         try:
             if kind == 'load' and self.resident_models:
                 await self.prepare_resident(model, ident, data.get('unloadChoice'))
+            elif kind in ("configure", "remove-profile", "delete-storage") and self.resident_models and not (kind == "configure" and self.installed(data)):
+                await self.agree_to_reload(kind, data, lane, agreed)
         except BaseException:
             self.s.RT.requests.pop(ident, None)
             self.operations.pop(ident, None)
@@ -153,7 +217,7 @@ class RuntimeControls(ResidentModels):
                 if lane in ("", "head"):
                     await self.s.clear_other_domain("llama")
                 if resident_control: self.s.DB.set_setting('deck.residency-pending', '')
-                if not resident_control and await self.release_lane(lane) is False:
+                if not resident_control and not (kind == "configure" and self.installed(data)) and await self.release_lane(lane) is False:
                     raise Conflict("Model memory has not been released yet.")
                 if resident_control:
                     if kind == "load":
@@ -188,7 +252,7 @@ class RuntimeControls(ResidentModels):
                     response = await self.s.RT.http.get(self.s.swap_base(model) + "/upstream/" + quote(model, safe="") + "/v1/models", timeout=max(1, deadline - time.time()))
                     if not response.is_success or not response.json().get("data"):
                         raise Conflict("This profile could not start. Check the selected model and context.")
-                    self.s.end_load(model)
+                    self.s.end_load(model, answered=await self.first_answer(model, deadline))
                 elif kind == "configure":
                     await self.install_profile(data)
                 elif kind == "remove-profile":
@@ -197,6 +261,7 @@ class RuntimeControls(ResidentModels):
                     await self.delete_artifact(data["artifactId"], partial=kind == "delete-download")
                 elif kind == "delete-storage":
                     await self.delete_storage(data["token"])
+                await self.read_again(lane)
                 ok = True
                 settled = True
                 self.operations[ident].update(status="completed", completedAt=time.time())
@@ -217,6 +282,7 @@ class RuntimeControls(ResidentModels):
                             if await self.release_lane(lane) is False: raise RuntimeError()
                         elif self.s.DB.setting("deck.residency-pending", ""):
                             raise RuntimeError()
+                    await self.read_again(lane)
                     return True
                 except BaseException:
                     await self.s.quarantine("model-deck-control", lane or "")

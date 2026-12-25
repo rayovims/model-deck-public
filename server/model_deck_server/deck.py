@@ -21,7 +21,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from fastapi.responses import JSONResponse
-from .state import DeckStore, Trace
+from .state import DeckStore, Trace, number
 from .insights import runtime_metrics
 from .prefill import CacheScale, PrefillProgress
 from helpers import HELPERS
@@ -34,7 +34,7 @@ from .tuning import RuntimeTuning
 from .chat import ChatService
 from .settings import ModelSettings
 from .store import Conflict
-from .tasks import OwnedTask
+from .tasks import OwnedTask, run_program
 from .web import WebTools
 from .storage import ModelStorage
 from .usage import UsageLedger
@@ -45,6 +45,7 @@ DISK_SECONDS = 60  # Free space changes slowly; a download or a deletion here re
 WATCH_SECONDS = 30  # Owner clients read the state every few seconds while open; none for this long means nobody watches.
 SUFFIXES = (".safetensors", ".json", ".model", ".txt", ".tiktoken", ".jinja", ".jinja2", ".vocab", ".merges")
 TERMINAL = ("completed", "failed", "cancelled", "paused")
+STREAMS_PROGRESS = ("llama.cpp", "ninfer", "mlx")  # Their streams carry prompt progress, so nothing is read beside them.
 READINGS = ("online", "memoryTotalGiB", "memoryAvailableGiB", "gpuUtilization", "temperature", "powerWatts", "fabricMbps",
             "systemMemoryTotalGiB", "systemMemoryAvailableGiB", "gpuMemoryTotalGiB", "gpuMemoryUsedGiB", "gpus")
 
@@ -95,8 +96,9 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         self.download_lock = asyncio.Lock()
         self.manifests, self.disks = {}, []
         self.metadata_cache = {}
+        self.requirements = {}  # model -> (version of the profiles and downloads, resident_requirement)
         self.disk_at = self.last_prune = 0
-        self.disk_task = None
+        self.disk_task = self.totals_task = None
         self.closed = False
         self.studio = studio.Studio(server, server.STUDIO) if server.STUDIO else None
         self.comfy = comfy.Comfy(self, server.SETTINGS.get("comfy", []))
@@ -143,7 +145,8 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
 
     def trace_rejected(self, code):
         trace = Trace(self.db, secrets.token_hex(12), "—", "gateway")
-        trace.finish("rejected", f"Request rejected (HTTP {code}).")
+        if code == 499: trace.finish("cancelled")  # Its client left before a model was asked.
+        else: trace.finish("rejected", f"Request rejected (HTTP {code}).")
 
     def token(self):
         stored = self.db.get("settings", "huggingface")
@@ -255,19 +258,12 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
     async def command(self, *args, timeout=30, failure="The machine operation failed"):
         """A runtime command's output. A failure is refused with failure and the end of what the command printed to
         stderr, with each path cut to its last part so the owner sees the file without the folders around it."""
-        proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        try:
-            async with asyncio.timeout(timeout):
-                out, err = await proc.communicate()
-                if proc.returncode:
-                    lines = [line.strip() for line in err.decode(errors="replace").splitlines() if line.strip()][-3:]
-                    reason = re.sub(r"(?:[A-Za-z]:)?(?:[\\/][\w.~-]+)+[\\/]([\w.~-]+)", r"\1", " ".join(lines))[:300].strip()
-                    raise Conflict(f"{failure}: {reason}" if reason else f"{failure}. Check the runtime and retry.")
-                return out.decode()
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
+        code, out, err = await run_program(args, timeout, asyncio.subprocess.PIPE)
+        if code:
+            lines = [line.strip() for line in err.decode(errors="replace").splitlines() if line.strip()][-3:]
+            reason = re.sub(r"(?:[A-Za-z]:)?(?:[\\/][\w.~-]+)+[\\/]([\w.~-]+)", r"\1", " ".join(lines))[:300].strip()
+            raise Conflict(f"{failure}: {reason}" if reason else f"{failure}. Check the runtime and retry.")
+        return out.decode()
 
     async def disk_state(self, fresh=False):
         """Each machine's disk with the space downloads in progress still need. The machines are read again every
@@ -285,6 +281,13 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
             for row in self.db.all("downloads") if row["status"] not in ("completed", "cancelled", "failed")))
         return [{**disk, "reserved": sum(max(0, total - written.get(disk["id"], 0)) for total, destinations, written in downloads
                                          if disk["id"] in destinations)} for disk in disks]
+
+    async def session_totals(self):
+        """The sessions with their totals. A thread reads them, since they take the whole request history: a second for
+        130,000 requests, and seven from a disk that a model is loading from. Overlapping polls share one reading."""
+        if self.totals_task is None or self.totals_task.done():
+            self.totals_task = asyncio.create_task(asyncio.to_thread(self.db.sessions))
+        return await asyncio.shield(self.totals_task)
 
     async def read_disks(self):
         anchor = self.root
@@ -387,10 +390,10 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         engines = [{"id": "llama.cpp", "available": Path(self.llama_binary).exists() or any(m["kind"] in registry.NVIDIA_KINDS for m in self.s.FLEET.standalone), "promptProgress": True},
                    {"id": "ninfer", "available": any(r.get('ninferAvailable') for r in standalone.values()), "promptProgress": True},
                    {"id": "vllm", "available": bool(self.vllm_image), "promptProgress": True},
-                   {"id": "mlx", "available": bool(self.s.FLEET.standalone), "promptProgress": False}]
+                   {"id": "mlx", "available": bool(self.s.FLEET.standalone), "promptProgress": True}]
         # The other engines a qualified catalog model may name: available while one of the head's models on it can start.
         engines += [{"id": engine, "available": any(m["available"] and m["machine"] == "head" and self.engine(m["id"]) == engine for m in models),
-                     "promptProgress": False} for engine in ENGINES if engine not in ("llama.cpp", "vllm")]
+                     "promptProgress": engine in ("sglang", "tensorfold")} for engine in ENGINES if engine not in ("llama.cpp", "vllm")]
         # Requests never lock the deck: each machine lane reports its own activity below. Only recovery does.
         locked, reason = False, ""
         try:
@@ -403,7 +406,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         if not locked and (machines := self.s.quarantined()):
             locked, reason = True, " ".join(self.s.recovering(lane) for lane in machines)
         result_models = []
-        profiles = self.profiles()
+        profiles, rates = self.profiles(), await asyncio.to_thread(self.db.average_rates)
         # A machine that does not answer lists nothing, but its profiles are still on its disk.
         listed = {m["id"] for m in models}
         models = models + [{"id": ident, "name": ident, **profile, "status": "unloaded", "available": False, "unavailableReason": silent}
@@ -411,7 +414,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
                            if ident not in listed and (silent := self.s.unavailable_reason(profile["machine"]))]
         for model in models:
             managed = self.db.get("profiles", model["id"])
-            result_models.append({**model, "ttl": 0 if self.resident_models else model.get("ttl", 900), "engine": self.engine(model["id"]), "managed": bool(managed),
+            result_models.append({**model, **rates.get(model["id"], {}), "machines": self.machine_ids(model), "ttl": 0 if self.resident_models else model.get("ttl", 900), "engine": self.engine(model["id"]), "managed": bool(managed),
                                   "artifactId": managed.get("artifactId") if managed else None,
                                   "defaults": self.defaults(model["id"], profiles), "capabilities": self.capabilities(model["id"]),
                                   "runtimeSettings": {k: managed.get(k) for k in ("cpu", "memoryFraction", "eager", "maxImages", "loadFormat", "ninfer", "mlxRuntime")} if managed else None,
@@ -437,7 +440,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
                 "running": fleet.get("running", []), "runningModels": fleet.get("runningModels", []), "loading": fleet.get("loading"),
                 "activeRequests": fleet.get("activeRequests", 0), "queuedRequests": fleet.get("queuedRequests", 0),
                 "lanes": self.s.lane_state(), "recovery": self.recovery(),
-                "runtime": list(self.runtime_metrics.values()),
+                "runtime": self.runtime_rows(),
                 "models": result_models, "disks": disks, "downloads": self.db.all("downloads", 100),
                 "artifacts": self.db.all("artifacts", 200), "operations": list(self.operations.values())[-20:],
                 "hasHubToken": bool(self.db.get("settings", "huggingface")),
@@ -554,13 +557,21 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
     def runtime_base(self, model):
         return self.s.swap_base(model) + "/upstream/" + quote(model, safe="")
 
-    async def read_counters(self, model):
-        """One counter reading from a model that is already serving this request."""
+    async def may_be_asked(self, model):
+        """Whether a model's own figures can be read. /upstream/<id>/... starts a model that is not running, and the cached
+        list lags an unload, so its machine is asked before each question, and one being changed is left alone."""
+        ready = await self.ready_now(model)
+        return ready and not any(v.get("deckControl") and v.get("model") == model for v in self.s.RT.requests.values())
+
+    async def read_counters(self, model, path):
+        """One reading of the figures a model publishes while it serves a request."""
         if self.metrics_unsupported.get(model, 0) > time.time():
             return None
         try:
-            response = await self.s.RT.http.get(self.runtime_base(model) + "/metrics", timeout=3)
-        except httpx.HTTPError:
+            if not await self.may_be_asked(model):
+                return None
+            response = await self.s.RT.http.get(self.runtime_base(model) + path, timeout=3)
+        except (httpx.HTTPError, ValueError):
             return None
         if response.status_code != 200:
             self.metrics_unsupported[model] = time.time() + 120
@@ -568,19 +579,20 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         return response.text
 
     def watch_prefill(self, ident):
-        """Measure a vLLM request's prompt processing, unless its runtime streams its own progress."""
+        """Measure a request's prompt processing from its runtime's own figures, unless the runtime always streams it."""
         trace = self.traces.get(ident)
         if not trace or ident in self.prefill_tasks:
             return
         model = trace.data["model"]
-        row = self.db.get("profiles", model)
-        if not row or row.get("engine") != "vllm":
+        if self.engine(model) in STREAMS_PROGRESS:
             return
-        alone = lambda: not any(key != ident and entry.get("model") == model and not entry.get("queued")
-                                for key, entry in self.s.RT.requests.items())
+        others = lambda: [key for key, entry in self.s.RT.requests.items()
+                          if key != ident and entry.get("model") == model and not entry.get("queued")]
+        only_prompt = lambda: not any(key not in self.traces or self.traces[key].data["status"] in ("loading", "processing") for key in others())
         if model not in self.cache_scales:
             self.cache_scales[model] = self.stored_cache_scale(model)
-        progress = PrefillProgress(trace, lambda: self.read_counters(model), alone, self.cache_scales[model])
+        progress = PrefillProgress(trace, lambda path: self.read_counters(model, path), lambda: not others(), only_prompt,
+                                   self.cache_scales[model])
         self.prefill_tasks[ident] = OwnedTask(self.run_prefill_watch(ident, model, progress))
 
     async def run_prefill_watch(self, ident, model, progress):
@@ -645,17 +657,6 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
             self.ready_models = ready
             self.runtime_metrics.clear()
             return
-        # /upstream/<id>/... starts a model that is not running, and the cached list can lag an unload by a
-        # second, so re-read /running from each machine and skip models that are gone or being controlled.
-        if ready:
-            busy = {v.get("model") for v in self.s.RT.requests.values() if v.get("deckControl")}
-            fresh = {}
-            for base in {self.s.swap_base(m) for m in ready}:
-                try:
-                    fresh[base] = {r.get("model") for r in await self.s.swap_entries(base) if r.get("state") == "ready"}
-                except (httpx.HTTPError, ValueError):
-                    fresh[base] = set()
-            ready = {m for m in ready if m not in busy and m in fresh.get(self.s.swap_base(m), set())}
         self.ready_models = ready
         for model in ready:
             row = self.db.get("profiles", model)
@@ -665,16 +666,31 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
             base = self.runtime_base(model)
             try:
                 if engine == "llama.cpp" and model not in self.slot_totals:
+                    if not await self.may_be_asked(model):
+                        continue
                     props = await self.s.RT.http.get(base + "/props", timeout=3)
                     self.slot_totals[model] = props.json().get("total_slots") if props.status_code == 200 else None
+                if not await self.may_be_asked(model):
+                    continue
                 response = await self.s.RT.http.get(base + "/metrics", timeout=3)
-            except httpx.HTTPError:
+            except (httpx.HTTPError, ValueError):
                 continue  # Observational only; the next sweep reads again.
             if response.status_code != 200:
                 self.metrics_unsupported[model] = time.time() + 120
                 self.runtime_metrics.pop(model, None)
                 continue
             self.runtime_metrics[model] = runtime_metrics(model, engine, response.text, self.runtime_metrics.get(model), self.slot_totals.get(model))
+
+    def runtime_rows(self):
+        """Each ready runtime's counters. llama.cpp counts a reply only once it has ended, so while one runs its speeds
+        are the requests' own measurements added up."""
+        def speed(model, status, field):
+            rates = [t.data[field] for t in self.traces.values() if not t.terminal and t.data["model"] == model and t.data["status"] == status
+                     and number(t.data[field]) and not (field == "decodeTps" and t.data["decodeTpsEstimated"])]
+            return sum(rates) if rates else None
+        return [row if row["engine"] != "llama.cpp" else
+                {**row, "promptTps": speed(row["model"], "processing", "promptTps") or row["promptTps"],
+                 "decodeTps": speed(row["model"], "generating", "decodeTps") or row["decodeTps"]} for row in self.runtime_metrics.values()]
 
     def close_orphaned_traces(self, grace=5):
         """A request's entry and its trace are released in one step, so a trace still open without an
@@ -701,7 +717,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         self.usage_tick()
         self.alert_recovery()
         if time.time() - self.last_prune > 60:
-            self.db.prune()
+            await asyncio.to_thread(self.db.prune)
             self.traces = {k: v for k, v in self.traces.items() if not v.terminal or time.time() - v.data["updatedAt"] < 120}
             self.last_prune = time.time()
         if self.busy():
@@ -845,6 +861,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         tasks += [t for t in (self.power_task, self.price_task, self.disk_task) if t and not t.done()]
         if self.comfy.task and not self.comfy.task.done():
             tasks.append(self.comfy.task)
+        tasks += self.comfy.asking.values()
         if self.studio and self.studio.task and not self.studio.task.done():
             tasks.append(self.studio.task)
         tasks += [v["task"] for v in self.s.RT.requests.values() if v.get("deckControl") and v.get("task")]
@@ -883,7 +900,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         if method == "POST" and path == "storage/preview-delete":
             return await self.preview_delete(data.get("id"))
         if method == "POST" and path == "storage/delete":
-            return await self.start_control("delete-storage", {"token": data.get("token")})
+            return await self.start_control("delete-storage", {"token": data.get("token"), "unloads": data.get("unloads", [])})
         if method == "POST" and path == "downloads":
             return await self.download(data)
         remove = re.fullmatch(r"downloads/([a-f0-9]{24})", path)
@@ -909,8 +926,9 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
         if method == "PUT" and path == "usage/settings":
             return await self.save_usage_settings(data)
         if method == "GET" and path == "sessions":
-            return self.db.sessions()
+            return await self.session_totals()
         if method == "POST" and path == "sessions":
+            self.totals_task = None
             return self.db.new_session()
         if method == "GET" and path == "requests":
             try:
@@ -926,7 +944,7 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
             session = request.query_params.get('session')
             if session and not re.fullmatch(r'[a-f0-9]{24}', session): raise Conflict("Choose a valid session.")
             now = time.time()
-            page = self.db.request_page(session, since, before)
+            page = await asyncio.to_thread(self.db.request_page, session, since, before)
             # Chat requests exist only as in-memory traces, so the log shows them only while those last.
             chats = [dict(t.data) for t in self.traces.values() if not t.recorded and not t.deleted and t.data["updatedAt"] > since
                      and (not session or t.data["sessionId"] == session) and (not before or (t.data["startedAt"], t.data["id"]) < before)]
@@ -937,16 +955,17 @@ class Deck(RuntimeControls, RuntimeTuning, ChatService, ModelSettings, WebTools,
             trace = self.traces.get(match[1])
             if trace and not trace.recorded and not trace.deleted:
                 return {**trace.data, 'details': trace.capture.public() if trace.capture and trace.capture.rounds else None}
-            row = self.db.get('requests', match[1])
+            row = await asyncio.to_thread(self.db.get, 'requests', match[1])
             if not row:
                 return JSONResponse({'error': {'message': 'This request is no longer in the retained history.'}}, status_code=404)
-            stored = self.db.get('request_details', match[1])
+            stored = await asyncio.to_thread(self.db.get, 'request_details', match[1])
             details = self.s.unseal(stored['sealed']) if stored and row['source'] in ('personal', 'ownlight') else None
             return {**{k: v for k, v in row.items() if k != 'sealed'}, 'details': details}
         if method == "DELETE" and path in ("requests", "sessions"):
             for trace in self.traces.values():
                 trace.deleted = True
                 trace.capture = None
+            self.totals_task = None
             self.db.clear_sessions()
             self.db.truncate_log()
             return {"cleared": True}

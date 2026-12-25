@@ -183,8 +183,9 @@ def runtime_metrics(model, engine, text, previous=None, slots=None):
                     busySlots=finite(values.get('llamacpp:n_busy_slots_per_decode')),
                     kvCacheUsage=finite(values.get('llamacpp:kv_cache_usage_ratio')),
                     kvCacheTokens=finite(values.get('llamacpp:kv_cache_tokens')),
-                    promptTps=finite(values.get('llamacpp:prompt_tokens_seconds')),
-                    decodeTps=finite(values.get('llamacpp:predicted_tokens_seconds')),
+                    # Averages over the replies that ended since the last read: 0 means none did, not that nothing runs.
+                    promptTps=finite(values.get('llamacpp:prompt_tokens_seconds')) or None,
+                    decodeTps=finite(values.get('llamacpp:predicted_tokens_seconds')) or None,
                     promptTokensTotal=finite(values.get('llamacpp:prompt_tokens_total')),
                     predictedTokensTotal=finite(values.get('llamacpp:tokens_predicted_total')))
     if engine == 'mlx':
@@ -192,10 +193,12 @@ def runtime_metrics(model, engine, text, previous=None, slots=None):
         prompt_total, predicted_total = finite(counters['prompt']), finite(counters['predicted'])
         running, waiting, usage = counters['running'], counters['waiting'], None
     else:
-        prompt_total = finite(values.get('vllm:prompt_tokens_total'))
-        predicted_total = finite(values.get('vllm:generation_tokens_total'))
-        running, waiting = int(values.get('vllm:num_requests_running', 0)), int(values.get('vllm:num_requests_waiting', 0))
-        usage = values.get('vllm:kv_cache_usage_perc', values.get('vllm:gpu_cache_usage_perc'))
+        # A two-Spark SGLang recipe runs under the same engine label.
+        prompt_total = finite(values.get('vllm:prompt_tokens_total', values.get('sglang:prompt_tokens_total')))
+        predicted_total = finite(values.get('vllm:generation_tokens_total', values.get('sglang:generation_tokens_total')))
+        running = int(values.get('vllm:num_requests_running', values.get('sglang:num_running_reqs', 0)))
+        waiting = int(values.get('vllm:num_requests_waiting', values.get('sglang:num_queue_reqs', 0)))
+        usage = values.get('vllm:kv_cache_usage_perc', values.get('vllm:gpu_cache_usage_perc', values.get('sglang:token_usage')))
     prompt_tps = decode_tps = None
     if previous and at > previous['at']:
         seconds = at - previous['at']

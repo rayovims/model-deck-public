@@ -131,8 +131,7 @@ def model_entry(ident, value):
     if not isinstance(profile, dict) or set(profile) - PROFILE_KEYS:
         raise ConfigError(f"{where}.profile takes " + ", ".join(sorted(PROFILE_KEYS)) + ".")
     number(profile.get("context"), where + ".profile.context", 512, 16777216, integer=True)
-    if profile.get("nodes") not in (1, 2) or type(profile.get("nodes")) is not int:
-        raise ConfigError(f"{where}.profile.nodes must be 1 or 2.")
+    number(profile.get("nodes"), where + ".profile.nodes", 1, 64, integer=True)
     for key, low, high in (("concurrency", 1, 256), ("ttl", 0, 86400), ("typicalLoadSeconds", 1, 86400)):
         if key in profile: number(profile[key], f"{where}.profile.{key}", low, high, integer=True)
     if "memoryGiB" in profile: number(profile["memoryGiB"], where + ".profile.memoryGiB", 0.1, 65536)

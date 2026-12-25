@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { InstrumentRow } from './instruments';
+import { words } from './machines';
 import { DeckError, deckApi } from '@/lib/deck-api';
 import { modelMachine, type Fleet } from '@/lib/machines';
 import type { MemoryChoice } from '@/lib/memory-choice';
@@ -55,9 +56,21 @@ export function useModelMemory(known?: Fleet) {
     }
   }
   // The guard names machines by their fleet names; show the short labels.
-  function machineName(name: string) {
-    return known?.machines.find((m) => m.name === name)?.label ?? name;
+  function machineNamed(name: string) {
+    return known?.machines.find((m) => m.name === name || m.label === name);
   }
+  function machineName(name: string) {
+    return machineNamed(name)?.label ?? name;
+  }
+  function place(model: MemoryChoice['models'][number]) {
+    const machines = model.machines?.map(
+      (name) => machineNamed(name)?.id ?? name,
+    );
+    return modelMachine({ ...model, machines }, known);
+  }
+  const enough = plan?.models
+    .filter((m) => plan.suggested?.includes(m.id))
+    .map((m) => m.name.replace(/ · /g, ', '));
   const dialog = (
     <Dialog
       open={!!plan}
@@ -69,8 +82,13 @@ export function useModelMemory(known?: Fleet) {
         <DialogHeader>
           <DialogTitle>Choose models to unload</DialogTitle>
           <DialogDescription>
-            {plan?.name} needs more memory. Choose which loaded models can be
-            unloaded to make room.
+            {plan?.name} needs more memory.{' '}
+            {plan?.suggested && !enough?.length
+              ? 'These models hold less than it needs, so unloading all of them may not be enough.'
+              : (enough?.length
+                  ? `Unloading ${words(enough)} would make enough room. `
+                  : '') +
+                'Choose which loaded models can be unloaded to make room.'}
           </DialogDescription>
         </DialogHeader>
         {plan && (
@@ -110,9 +128,11 @@ export function useModelMemory(known?: Fleet) {
                   <span>
                     <strong>{m.name.replace(/ · /g, ', ')}</strong>
                     <span>
-                      {modelMachine(m, known)}, about{' '}
-                      {m.estimatedGiB.toFixed(1)} GiB
+                      {place(m)}, about {m.estimatedGiB.toFixed(1)} GiB
                       {m.nodes > 1 ? ' per machine' : ''}
+                      {m.active
+                        ? `, answering ${m.active === 1 ? 'a request' : m.active + ' requests'}`
+                        : ''}
                     </span>
                   </span>
                 </label>
@@ -122,6 +142,8 @@ export function useModelMemory(known?: Fleet) {
               Only selected models will be unloaded, as needed. Memory is
               checked again before loading. If it is still insufficient, you can
               choose additional models. Downloaded files are kept.
+              {plan.models.some((m) => m.active) &&
+                ' A model that is answering can be unloaded once it has finished.'}
             </p>
             <DialogFooter>
               <Button variant="outline" onClick={() => answer(null)}>

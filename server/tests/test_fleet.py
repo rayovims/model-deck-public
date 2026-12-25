@@ -18,6 +18,7 @@ from model_deck_server import fleet, fleetview, residency
 WORKER = 'owner@spark-2.invalid'
 HEAD = {'id': 'head', 'name': 'DGX Spark 1', 'label': 'Spark 1', 'kind': 'dgx-spark', 'role': 'head'}
 PARTNER = {'id': 'worker', 'name': 'DGX Spark 2', 'label': 'Spark 2', 'kind': 'dgx-spark', 'role': 'partner', 'ssh': WORKER}
+THIRD = {**PARTNER, 'id': 'spark-3', 'name': 'DGX Spark 3', 'label': 'Spark 3', 'ssh': 'owner@spark-3.invalid'}
 PAIR = {'id': 'spark-pair', 'name': 'DGX Spark pair', 'label': 'Spark pair', 'members': ['head', 'worker']}
 ULTRA = {'id': 'm3-ultra', 'name': 'Mac Studio M3 Ultra', 'label': 'M3 Ultra', 'kind': 'mac-studio', 'role': 'standalone',
          'ssh': 'owner@mac-one.invalid', 'swapUrl': 'http://mac-one:9293', 'python': '/Users/owner/mlx-env/bin/python3',
@@ -54,6 +55,12 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual(loaded.by_id['m3-ultra'], {**ULTRA, 'folder': 'model-deck', 'memory': {'budgetGiB': 240}})
         self.assertEqual(loaded.head['models'], '/home/owner/models/model-deck')
         self.assertEqual(fleet.parse(document({**ULTRA, 'memory': {'budgetGiB': 480}}), '/home/owner').by_id['m3-ultra']['memory'], {'budgetGiB': 480})
+
+    def test_a_third_spark_joins_outside_the_pair(self):
+        # Listed before the pair's own partner, so the pair is read from the group and not from the order.
+        loaded = fleet.parse({'machines': [HEAD, THIRD, PARTNER], 'groups': [PAIR]}, '/home/owner')
+        self.assertEqual((loaded.partner['id'], [m['id'] for m in loaded.partners]), ('worker', ['spark-3', 'worker']))
+        self.assertEqual((loaded.group_of('spark-3'), loaded.standalone), (None, []))
 
     def test_a_linux_pc_takes_posix_paths_and_power_control(self):
         loaded = fleet.parse(document(PC, LINUX), '/home/owner')
@@ -110,7 +117,8 @@ class LoaderTests(unittest.TestCase):
             (change(0, ssh='owner@head.invalid'), r'machines\[0\] \(head\)\.ssh is not allowed'),
             (change(1, swapUrl='http://spark-2:9293'), r'machines\[1\] \(worker\)\.swapUrl is not allowed'),
             (change(2, gpu='none'), r"machines\[2\] \(m3-ultra\) has unknown key 'gpu'"),
-            (document({**PARTNER, 'id': 'spark-3'}), 'partners worker, spark-3'),
+            (document(THIRD, groups=({**PAIR, 'members': ['head', 'worker', 'spark-3']},)), 'groups must hold one pair'),
+            (document(THIRD, groups=({**PAIR, 'members': ['worker', 'spark-3']},)), 'groups must hold one pair'),
             (without(2, 'home'), r'machines\[2\] \(m3-ultra\)\.home is required'),
             (change(2, swapUrl='http://mac-one'), r'machines\[2\] \(m3-ultra\)\.swapUrl must'),
             (change(2, python='python3'), r'machines\[2\] \(m3-ultra\)\.python must be an absolute path'),
@@ -389,6 +397,14 @@ class RegistryRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(WORKER, commands[1])
         self.assertFalse(any('model-deck/deck_mac.py' in c for c in commands))
 
+    async def test_a_third_spark_is_read_and_shares_the_heads_lane(self):
+        async def reading(cmd):
+            return {'online': True, 'memoryAvailableGiB': next((n for host, n in ((WORKER, 20.0), (THIRD['ssh'], 30.0)) if host in cmd), 10.0)}
+        with patch.object(s, 'FLEET', fleet.parse(document(THIRD), '/home/owner')), patch.object(s, 'read_machine', side_effect=reading):
+            readings = s.fleet_readings(await s.telemetry(), {})
+            self.assertEqual({k: v['memoryAvailableGiB'] for k, v in readings.items()}, {'head': 10.0, 'worker': 20.0, 'spark-3': 30.0})
+            self.assertEqual(s.lane_of('spark-3'), 'head')
+
     async def test_rows_naming_machines_outside_the_registry_pause_model_deck_only(self):
         self.profile('deck-' + '3' * 16, 'retired-mac')
         self.deck.db.put('artifacts', ARTIFACT, {'id': ARTIFACT, 'destinations': ['head', 'retired-mac']})
@@ -461,6 +477,7 @@ class WindowsPcTests(unittest.IsolatedAsyncioTestCase):
             host = req.url.host
             if host in self.listed:
                 self.asked.append(host)
+                if host == 'pc-one' and not self.pc_online and not self.pc_busy: raise httpx.ConnectTimeout('asleep')
                 if req.url.path == '/v1/models': return httpx.Response(200, json={'data': self.listed[host]})
                 if req.url.path == '/running': return httpx.Response(200, json={'running': [{'model': m['id'], 'state': 'ready'} for m in self.listed[host]]})
             elif req.url.path == '/v1/models': return httpx.Response(200, json={'data': [{'id': MODEL, 'name': MODEL}]})
@@ -469,7 +486,8 @@ class WindowsPcTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError((req.method, str(req.url)))
         s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
         self.deck = s.deck_runtime()
-        self.pc_online = True
+        self.pc_online = True  # Whether its helper answers over SSH.
+        self.pc_busy = False  # Too loaded for that, while its llama-swap still answers.
         self.pc_reading = {'online': True, 'memoryTotalGiB': 127.6, 'memoryAvailableGiB': 103.8, 'gpuMemoryTotalGiB': 63.6, 'gpuMemoryUsedGiB': 9.8,
                            'systemMemoryTotalGiB': 64.0, 'systemMemoryAvailableGiB': 50.0, 'gpuUtilization': 52.0, 'temperature': 50.0, 'powerWatts': 60.9,
                            'gpus': [{'index': 0}], 'disk': {'total': 2 * 10**12, 'free': 10**12}}
@@ -593,6 +611,22 @@ class WindowsPcTests(unittest.IsolatedAsyncioTestCase):
         s.RT.catalog_at = 0
         await s.catalog()
         self.assertIn('pc-one', self.asked)
+
+    async def test_a_machine_too_busy_for_its_probe_is_not_gone_while_its_models_answer(self):
+        self.listed['pc-one'] = [{'id': 'deck-' + '5' * 16, 'name': 'x'}]
+        await self.probe()
+        self.pc_online, self.pc_busy = False, True
+        for _ in range(3):
+            await self.probe()
+            self.assertTrue(s.reachable('dual-5090'))
+        self.assertIsNone(s.unavailable_reason('dual-5090'))
+        self.assertEqual((s.RT.power['dual-5090']['state'], s.RT.standalone['dual-5090']['reading']), ('awake', {'online': True}))
+        s.RT.catalog_at = 0
+        self.assertEqual([r['model'] for r in await s.running_entries()], ['deck-' + '5' * 16])
+        self.pc_busy = False
+        await self.probe()
+        self.assertFalse(s.reachable('dual-5090'))
+        self.assertEqual(s.RT.power['dual-5090']['state'], 'asleep')
 
     async def test_a_sleeping_pc_is_left_alone_until_it_answers_again(self):
         await self.probe()

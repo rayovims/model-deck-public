@@ -3,16 +3,19 @@
 Codex, in its CLI and in the ChatGPT app, only speaks the Responses API. A request becomes an
 ordinary chat completion, so admission, personal defaults and traces work as for any LAN client,
 and the chat stream is rewritten as the Responses events Codex reads."""
+import copy
 import gzip
 import io
 import json
 import random
+import re
 import time
 import uuid
 import zlib
 
 import zstandard
 
+from .images import fit_images
 from .prefill import StreamMeasurements
 from .store import Conflict, Unreadable
 
@@ -69,6 +72,41 @@ def decode(raw, encoding, limit):
 
 def new_id(prefix):
     return f'{prefix}_{uuid.uuid4().hex}'
+
+
+def event_of(line):
+    """The event in one data: line of a chat stream: {} for a line that says nothing, None for one that cannot be read
+    (cut short, not text, not a chat chunk). The reply goes on after both, unless lost_call says otherwise."""
+    if not line[5:].strip():
+        return {}
+    try:
+        event = json.loads(line[5:])
+    except ValueError:
+        return None
+    if not isinstance(event, dict):
+        return {}
+    choices = event.get('choices') or []
+    if not isinstance(choices, list) or not all(isinstance(choice, dict) for choice in choices):
+        return None
+    deltas = [choice.get('delta') or {} for choice in choices]
+    if not all(isinstance(delta, dict) and all(isinstance(call, dict) for call in delta.get('tool_calls') or []) for delta in deltas):
+        return None
+    return event
+
+
+def counted(usage, chunk):
+    """A reply's token counts so far with what this chunk says. Counts can be followed by nulls, which take none of them back."""
+    newer = chunk.get('usage')
+    return {**(usage or {}), **{k: v for k, v in newer.items() if v is not None}} if isinstance(newer, dict) else usage
+
+
+def lost_call(stream, chunk):
+    """The failure of a reply that calls a tool after one of its lines could not be read, else None. The line may have held a
+    piece of the call, and a call without it can still be a whole one that does something else."""
+    if stream.lost and (stream.calls or any((choice.get('delta') or {}).get('tool_calls') or choice.get('finish_reason') == 'tool_calls'
+                                            for choice in chunk.get('choices') or [])):
+        return {'code': 'server_error', 'message': 'A part of the model’s tool call was lost, so it was not run. Retry shortly.'}
+    return None
 
 
 def flat_name(namespace, name):
@@ -230,8 +268,8 @@ def nearest_effort(effort, levels):
     return min(known, key=lambda level: (abs(EFFORTS.index(level) - rank), -EFFORTS.index(level)))
 
 
-def chat_request(payload, output_limit, effort_levels):
-    """The chat completion for one Responses request, and the tools it offers."""
+def chat_request(payload, output_limit, effort_levels, thinking=False):
+    """The chat completion for one Responses request, and the tools it offers. thinking: the model can be told not to think."""
     tools = Tools()
     tools.add(payload.get('tools', []))
     try:
@@ -243,13 +281,74 @@ def chat_request(payload, output_limit, effort_levels):
     if tools.specs:
         chat['tools'] = tools.specs
         chat['parallel_tool_calls'] = payload.get('parallel_tool_calls', True)
-    effort = nearest_effort((payload.get('reasoning') or {}).get('effort'), effort_levels)
-    if effort:
+    wanted = (payload.get('reasoning') or {}).get('effort')
+    effort = nearest_effort(wanted, effort_levels)
+    if wanted == 'none' and thinking:
+        chat['thinking'] = False
+    elif effort:
         chat['reasoning_effort'] = effort
     # Without a seed TensorFold draws one from the prompt, so the retries Codex makes after a response is cut
     # off would replay the same tokens; the limit is the largest integer the chat validation accepts.
     chat['seed'] = random.getrandbits(53)
     return chat, tools
+
+
+QUIET_SECONDS = 10
+# How llama.cpp, vLLM, SGLang and oMLX say that a prompt does not fit.
+TOO_LONG = re.compile(r'context (?:length|size|window|too large)|maximum model length|\b(?:prompt|input)\b.{0,30}\b(?:too long|longer than|exceeds)\b', re.I)
+
+
+def refusal(error):
+    """The code of a refusal that sending the request again cannot change, None for any other error, after which Codex repeats
+    the request five times. It ends the turn at both codes. A thread that is too long then fails every turn until /compact:
+    Codex compacts by itself only before it sends, and one turn can add more than the tenth of the window it keeps free.
+    Claude Code compacts after such a refusal and goes on (anthropic.refused)."""
+    status, message = next((n for n in (error.get('status'), error.get('code')) if type(n) is int), 0), str(error.get('message'))
+    # oMLX answers 400 too when its memory runs out during a reply, and there can be room again a moment later.
+    if not 400 <= status < 500 or status in (408, 409, 429) or 'memory limit exceeded' in message:
+        return None
+    return 'context_length_exceeded' if TOO_LONG.search(message) else 'invalid_prompt'
+
+
+def amended(chat, status, message):
+    """A refused request changed so that its runtime takes it, else None.
+
+    vLLM and SGLang refuse a prompt and an output limit that do not fit the window together. Without a limit a reply gets
+    what the prompt leaves of the window, all that would have fitted. They also refuse more pictures than they were
+    started for, and a thread keeps every one it ever read: the newest stay."""
+    refused = refusal({'status': status, 'message': message})
+    if 'max_tokens' in chat and refused == 'context_length_exceeded' and re.search(
+            r'Requested token count|output tokens|completion|max_tokens', message):
+        return {k: v for k, v in chat.items() if k != 'max_tokens'}
+    most = re.search(r'at most ([1-9]\d*) image|image count \d+ exceeds limit ([1-9]\d*)', message, re.I)
+    if refused and most:
+        kept = copy.deepcopy(chat['messages'])
+        fit_images(kept, True, int(most[1] or most[2]))
+        if kept != chat['messages']:
+            return {**chat, 'messages': kept}
+    return None
+
+
+def call_piece(calls, piece):
+    """The call of a reply that a streamed piece belongs to, added to `calls` when the piece begins it, and the arguments it brings.
+
+    Not every runtime numbers its calls: some send whole ones without an index, or all as 0. And some give every piece a new
+    id, so a new id begins a call only when a name comes with it."""
+    function = piece.get('function') or {}
+    index, ident, name = piece.get('index'), piece.get('id'), function.get('name')
+    call = next((c for c in reversed(calls) if index is None or c['index'] == index), None)
+    if call and name and call['name'] and (ident != call['id'] if ident and call['id'] else index is None):
+        call = None
+    if call is None:
+        call = {'index': index, 'id': None, 'name': '', 'arguments': ''}
+        calls.append(call)
+    call['id'] = call['id'] or ident
+    call['name'] = call['name'] or name or ''
+    arguments = function.get('arguments') or ''
+    if not isinstance(arguments, str):
+        arguments = json.dumps(arguments)
+    call['arguments'] += arguments
+    return call, arguments
 
 
 class Stream:
@@ -265,14 +364,16 @@ class Stream:
         self.output = []
         self.reasoning = None
         self.message = None
-        self.calls = {}
+        self.calls = []
         self.usage = None
         self.measurements = StreamMeasurements()
         self.timing = None  # TensorFold's timing block, passed on in the final response for clients that meter replies.
         self.finish = None
         self.done = False  # The stream's own end, data: [DONE], which a cut stream never sends.
         self.failure = None
+        self.lost = False  # Whether a line of the chat stream could not be read.
         self.tail = b''
+        self.sent = time.monotonic()
 
     def event(self, event):
         return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
@@ -280,16 +381,16 @@ class Stream:
     def response(self, status):
         body = {'id': self.id, 'object': 'response', 'created_at': int(time.time()), 'status': status,
                 'model': self.model, 'output': self.output, 'usage': None}
-        if self.usage:
-            u = self.usage
+        prompt, cached, output = self.measurements.counts(self.usage) if self.usage or status != 'in_progress' else (None, None, None)
+        if prompt is not None or output is not None:
+            details = (self.usage or {}).get('completion_tokens_details') or {}
             body['usage'] = {
-                'input_tokens': u.get('prompt_tokens', 0),
-                'output_tokens': u.get('completion_tokens', 0),
-                'output_tokens_details': {'reasoning_tokens': (u.get('completion_tokens_details') or {}).get('reasoning_tokens') or 0},
-                'total_tokens': u.get('total_tokens', 0),
+                'input_tokens': prompt or 0,
+                'output_tokens': output or 0,
+                'output_tokens_details': {'reasoning_tokens': details.get('reasoning_tokens') or 0},
+                'total_tokens': (prompt or 0) + (output or 0),
             }
             # A cache the runtime did not report stays unreported: zero would say the whole prompt was processed again.
-            cached = (u.get('prompt_tokens_details') or {}).get('cached_tokens')
             if cached is not None:
                 body['usage']['input_tokens_details'] = {'cached_tokens': cached}
         if self.measurements.timings and status != 'in_progress':
@@ -306,7 +407,11 @@ class Stream:
         return self.event({'type': 'response.created', 'response': self.response('in_progress')})
 
     def feed(self, data):
-        """Responses events for the next bytes of the chat stream. Keep-alive comments pass through."""
+        """Responses events for the next bytes of the chat stream.
+
+        Codex drops a stream that brings no event for 5 minutes and does not count comments. So a keep-alive passes with an
+        event, and one goes out while a tool call or a summary, which are sent whole, is still being written.
+        """
         if self.failure:
             return []
         out = []
@@ -315,13 +420,20 @@ class Stream:
         for line in lines:
             line = line.rstrip(b'\r')
             if line.startswith(b':'):
-                out.append(line + b'\n\n')
+                out += [line + b'\n\n', self.event({'type': 'response.in_progress', 'response': self.response('in_progress')})]
             elif line.startswith(b'data:') and line[5:].strip() == b'[DONE]':
                 self.done = True
             elif line.startswith(b'data:'):
-                out += self.chunk(json.loads(line[5:]))
+                event = event_of(line)
+                self.lost = self.lost or event is None
+                out += self.chunk(event or {})
                 if self.failure:
                     break
+        now = time.monotonic()
+        if not out and now - self.sent >= QUIET_SECONDS:
+            out.append(self.event({'type': 'response.in_progress', 'response': self.response('in_progress')}))
+        if out:
+            self.sent = now
         return out
 
     def finished(self):
@@ -355,17 +467,20 @@ class Stream:
             self.output.append(item)
             return out + [self.finished()]
         out = self.close_reasoning() + self.close_message()
-        for index in sorted(self.calls):
-            out += self.emit_call(self.calls[index])
+        for call in self.calls:
+            out += self.emit_call(call)
         return out + [self.finished()]
 
     def chunk(self, chunk):
-        if 'error' in chunk:
+        if chunk.get('error'):
             error = chunk['error'] if isinstance(chunk['error'], dict) else {'message': str(chunk['error'])}
-            self.failure = {'code': error.get('code') or 'server_error', 'message': error.get('message') or 'The model failed.'}
+            self.failure = {'code': refusal(error) or str(error.get('code') or 'server_error'),
+                            'message': error.get('message') or 'The model failed.'}
             return []
-        if chunk.get('usage'):
-            self.usage = chunk['usage']
+        self.failure = lost_call(self, chunk)
+        if self.failure:
+            return []
+        self.usage = counted(self.usage, chunk)
         if isinstance(chunk.get('tensorfold'), dict):
             self.timing = chunk['tensorfold']
         out = []
@@ -379,12 +494,8 @@ class Stream:
                 out += self.think(thinking)
             if delta.get('content'):
                 out += self.say(delta['content'])
-            for call in delta.get('tool_calls') or []:
-                slot = self.calls.setdefault(call.get('index', len(self.calls)), {'id': None, 'name': '', 'arguments': ''})
-                function = call.get('function') or {}
-                slot['id'] = slot['id'] or call.get('id')
-                slot['name'] = slot['name'] or function.get('name') or ''
-                slot['arguments'] += function.get('arguments') or ''
+            for piece in delta.get('tool_calls') or []:
+                call_piece(self.calls, piece)
             self.finish = choice.get('finish_reason') or self.finish
         return out
 

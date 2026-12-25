@@ -31,6 +31,7 @@ import {
   engineFor,
   fleet,
   formatLabel,
+  laneLabel,
   machineLabel,
   modelTitle,
   type Fleet,
@@ -183,7 +184,10 @@ function destinationDetail(machines: FleetMachine[], format?: string) {
     return 'Each keeps a copy, which two-machine profiles need.';
   const [machine] = machines;
   if (!machine) return '';
-  if (!machine.standalone) return 'Stores copies for two-machine models only.';
+  if (!machine.standalone)
+    return machine.group
+      ? 'Stores copies for two-machine models only.'
+      : 'Stores copies only. It runs no profiles by itself.';
   const runs = (engines: string, mismatch: boolean) =>
     'Runs ' +
     engines +
@@ -212,7 +216,7 @@ function heldNote(state: DeckState, machines: FleetMachine[], known?: Fleet) {
     .map((lane) => {
       const model = state.models.find((m) => m.id === lane.model);
       const name = model ? modelTitle(model, known) : 'a model';
-      const place = placeLabel(lane.machines, known);
+      const place = laneLabel(lane, known);
       if (lane.operation === 'load') return place + ' is loading ' + name + '.';
       if (lane.operation === 'unload')
         return place + ' is unloading ' + name + '.';

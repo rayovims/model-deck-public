@@ -42,6 +42,8 @@ import {
   generationRate,
   outputTokens,
   percent,
+  promptRate,
+  promptSpeed,
   requestLog,
   sourceLabel,
   type LogLine,
@@ -518,7 +520,7 @@ export function Developer({
                 title="Prompt processing"
                 value={
                   <>
-                    {rate(reference?.promptTps ?? counter?.promptTps)}
+                    {promptRate(reference) ?? rate(counter?.promptTps)}
                     {prompt && reference?.status === 'processing' ? (
                       <span className="fact-aside">
                         , {percent((prompt.processed / prompt.total) * 100)}{' '}
@@ -739,6 +741,11 @@ export function Developer({
                         , avg <b>{rate(session.averageDecodeTps)}</b>
                       </>
                     )}
+                    {session.averagePromptTps != null && (
+                      <>
+                        , avg prefill <b>{rate(session.averagePromptTps)}</b>
+                      </>
+                    )}
                     {session.errors > 0 &&
                       `, ${plural(session.errors, 'error')}`}
                     {session.missingOutputCounts > 0 &&
@@ -854,7 +861,8 @@ export function Developer({
                             <LiveElapsed trace={t} />
                           </TableCell>
                           <TableCell className="numeric request-prompt">
-                            {figure(t.promptTps)}
+                            {promptSpeed(t)?.atLeast && '≥ '}
+                            {figure(promptSpeed(t)?.value)}
                           </TableCell>
                           <TableCell className="numeric request-first">
                             {elapsed(t.ttftMs)}
@@ -971,7 +979,7 @@ export function Developer({
                 <InstrumentRow title="Queued" value={elapsed(trace.queuedMs)} />
                 <InstrumentRow
                   title="Prompt processing"
-                  value={rate(trace.promptTps)}
+                  value={promptRate(trace) ?? '—'}
                 />
                 <InstrumentRow
                   title="Generation"

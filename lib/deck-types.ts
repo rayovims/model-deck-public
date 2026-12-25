@@ -49,6 +49,12 @@ export type Model = {
   context: number;
   nodes: number;
   machine?: MachineId;
+  /** Every machine it runs on, its own first. */
+  machines?: MachineId[];
+  /** Tokens over time in the whole usage ledger, absent until measured. */
+  averagePrefillTps?: number;
+  averageDecodeTps?: number;
+  typicalLoadSeconds?: number | null;
   concurrency: number;
   format: string;
   ttl: number;
@@ -225,6 +231,7 @@ export type LoadProgress = {
   model: string;
   fraction: number;
   elapsedSeconds: number;
+  /** 0 for a model nobody has timed. */
   typicalSeconds: number;
   source: string;
 };
@@ -252,6 +259,7 @@ export type DeckState = {
   groups?: MachineGroup[];
   machineRegistry?: 'file' | 'environment';
   running: string[];
+  runningModels?: { model: string; machine: string; state?: string | null }[];
   loading: LoadProgress | null;
   activeRequests: number;
   queuedRequests?: number;
@@ -327,6 +335,12 @@ export type RequestTrace = {
   ttftMs: number | null;
   decodeTps: number | null;
   promptTps: number | null;
+  /** A lower bound, for a prompt with too few new tokens to give a speed. */
+  promptTpsAtLeast?: number | null;
+  decodeTokenSum?: number;
+  decodeMsSum?: number;
+  prefillTokenSum?: number;
+  prefillMsSum?: number;
   promptProgress: {
     total: number;
     processed: number;
@@ -335,6 +349,7 @@ export type RequestTrace = {
   } | null;
   promptProgressSource?:
     | 'stream'
+    | 'runtime'
     | 'counters'
     | 'calibrating'
     | 'shared'

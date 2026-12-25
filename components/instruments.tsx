@@ -159,6 +159,7 @@ export function TuningScale({
 export type RateFigureProps = {
   value: number | null | undefined;
   estimated?: boolean;
+  atLeast?: boolean;
   unit?: string;
   size: RateFigureSize;
   className?: string;
@@ -167,6 +168,7 @@ export type RateFigureProps = {
 export function RateFigure({
   value,
   estimated = false,
+  atLeast = false,
   unit,
   size,
   className,
@@ -183,7 +185,10 @@ export function RateFigure({
           —
         </span>
       ) : (
-        <span className="rate-figure-value">{figure}</span>
+        <span className="rate-figure-value">
+          {atLeast && '≥ '}
+          {figure}
+        </span>
       )}
       {unit && <span className="rate-figure-unit"> {unit}</span>}
       {estimated && figure != null && (

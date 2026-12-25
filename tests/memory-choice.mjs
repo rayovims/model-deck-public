@@ -99,6 +99,42 @@ try {
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).not.toBeVisible();
     assert.deepEqual(state.running, ['resident-a', 'resident-b']);
+    // A newer guard names the fewest models that make room. The owner still picks.
+    const [older, newer] = [
+      structuredClone(plan),
+      {
+        suggested: ['resident-b'],
+        models: plan.models.map((m) => ({
+          ...m,
+          machines: m.nodes > 1 ? ['Spark 1', 'Spark 2'] : ['Spark 1'],
+          active: m.nodes > 1 ? 2 : 0,
+        })),
+      },
+    ];
+    Object.assign(plan, newer);
+    await row.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(dialog).toContainText(
+      'Diagnostic model needs more memory. Unloading Resident B would make enough room.',
+    );
+    for (const name of ['Unload Resident A', 'Unload Resident B'])
+      await expect(dialog.getByRole('checkbox', { name })).not.toBeChecked();
+    await expect(dialog.locator('.memory-models')).toContainText(
+      'Spark pair, about 40.0 GiB per machine, answering 2 requests',
+    );
+    await expect(dialog).toContainText(
+      'A model that is answering can be unloaded once it has finished.',
+    );
+    await expect(confirm).toBeDisabled();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    plan.suggested = [];
+    await row.getByRole('button', { name: 'Load', exact: true }).click();
+    await expect(dialog).toContainText(
+      'unloading all of them may not be enough',
+    );
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    assert.equal(accepted.length, 0);
+    delete plan.suggested;
+    Object.assign(plan, older);
     await row.getByRole('button', { name: 'Load', exact: true }).click();
     await dialog.getByRole('checkbox', { name: 'Unload Resident B' }).check();
     stale = true;

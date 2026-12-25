@@ -54,7 +54,7 @@ export function progressHelper(trace: RequestTrace) {
   if (trace.promptProgress && (processing || trace.status === 'loading'))
     return trace.promptProgressSource === 'counters'
       ? 'Token counts read from the runtime’s scheduler counters. Remaining time is an estimate.'
-      : 'Token counts measured by llama.cpp. Remaining time is an estimate.';
+      : 'Token counts reported by the runtime. Remaining time is an estimate.';
   if (processing)
     return trace.promptProgressSource === 'calibrating'
       ? `Processing ${tokens(trace.promptTokens)} tokens. A percentage appears once this model has finished one prompt and the size of its cache is known.`
@@ -64,9 +64,7 @@ export function progressHelper(trace: RequestTrace) {
           ? 'The runtime had already taken this prompt when measurement began, so no percentage is available for it. Elapsed time still updates.'
           : trace.engine === 'vllm'
             ? 'Waiting for the runtime to admit this prompt. A percentage appears once vLLM schedules it on its own.'
-            : trace.engine === 'mlx'
-              ? 'MLX does not report prompt progress, so no percentage is shown. Elapsed time still updates.'
-              : 'Waiting for the runtime’s first token count. llama.cpp streams report progress when return_progress is enabled.';
+            : 'Waiting for the runtime’s first token count. Elapsed time still updates.';
   if (trace.status === 'loading')
     return 'Loading weights into memory. Prompt processing starts when the model is ready.';
   if (trace.status === 'queued')

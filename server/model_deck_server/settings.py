@@ -29,7 +29,9 @@ class ModelSettings:
             caps = {'effortLevels': list(entry.get('effortLevels', [])), 'thinking': entry.get('thinking', False),
                     'contextMax': self.s.PROFILES.get(source, profile).get('context', 262144),
                     'tools': entry.get('tools', False), 'vision': entry.get('vision', False), 'speech': entry.get('speech', False)}
-            # A hand-wired profile has no artifact or catalog entry to say what its model can do, so its row says it.
+            # A hand-wired profile has no artifact or catalog entry to say what its model can do, so its row says it, vision
+            # also where the rows made here say it.
+            if row and row.get('vision') is True: caps['vision'] = True
             if row and isinstance(row.get('capabilities'), dict):
                 caps.update({k: v for k, v in row['capabilities'].items() if k in ('tools', 'vision', 'thinking', 'effortLevels')})
         if row and row.get('artifactId') and row.get('engine') == 'vllm':
@@ -43,7 +45,8 @@ class ModelSettings:
         # A pinned runtime's limit belongs to its launcher, not to a profile row
         # that may predate the setting.
         recipe = recipes.RECIPES.get(row.get('runtimeRecipe')) if row else None
-        caps['maxImages'] = (recipe['maxImages'] if recipe else row.get('maxImages', 4)) if row else None
+        # A limit of 0 says no more than none: whether the model reads images at all is `vision`.
+        caps['maxImages'] = (recipe['maxImages'] if recipe else row.get('maxImages') or 4) if row else None
         caps.update(reasoningFormat='top-level' if self.top_level_reasoning(model) else 'template', thinkingKey=self.thinking_key(source), contextEditable=editable, contextMode='update' if row else 'clone',
             contextNote=('Changing context unloads the model and keeps its model ID.' if row else
                          'Creates a separate personal profile. The qualified profile keeps its original window.' if editable else
@@ -150,9 +153,14 @@ class ModelSettings:
                 result.pop('reasoning_effort', None)
             else:
                 reasoning.pop('reasoning_effort', None)
+                if wanted == 'none' and caps['thinking']:
+                    reasoning['thinking'] = False
+                    result.pop('reasoning_effort', None)
         for name in ('thinking', 'enable_thinking'):
             if name in data and caps['thinking']:
-                reasoning['thinking'] = data[name]
+                # DeepSeek's and GLM's own servers take {"type": "disabled"}, and a template reads that object as on.
+                switch = data[name]
+                reasoning['thinking'] = switch.get('type') != 'disabled' if isinstance(switch, dict) else switch
         translated = self.reasoning_payload(model, reasoning)
         kwargs = translated.pop('chat_template_kwargs', {})
         if kwargs or 'chat_template_kwargs' in data:
@@ -162,6 +170,7 @@ class ModelSettings:
             if any(k in explicit for k in ('thinking', 'enable_thinking')):
                 kwargs.pop('thinking', None)
                 kwargs.pop('enable_thinking', None)
+                translated.pop('enable_thinking', None)
             result['chat_template_kwargs'] = {**kwargs, **explicit}
             if ('reasoning_effort' in explicit and caps['effortLevels']) or any(k in explicit for k in ('enable_thinking', 'thinking')) and caps['thinking']:
                 result.pop('reasoning_effort', None)

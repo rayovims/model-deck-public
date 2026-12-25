@@ -3,7 +3,10 @@ readings that overlapping polls share, and background displays that refresh only
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -19,7 +22,7 @@ from model_deck_server import state as state_module
 from model_deck_server.comfy import Comfy
 from model_deck_server.sessions import LEGACY
 from model_deck_server.state import DeckStore, Trace
-from model_deck_server.store import Store
+from model_deck_server.store import Conflict, Store
 from test_parallel import LLAMA_METRICS
 
 # The session totals as the server computed them before #134: one pass over the request history per session.
@@ -265,6 +268,34 @@ class SharedReadingTests(unittest.IsolatedAsyncioTestCase):
             first.cancel()
             self.assertEqual([m['id'] for m in await second], ['head', 'worker'])
             self.assertEqual(len(self.reads), 2)
+
+    async def test_programs_and_periodic_writes_never_hold_the_event_loop(self):
+        """While a model loads from the server's own disk, each took seconds, and no client was answered meanwhile."""
+        used, started, start = [], [], subprocess.Popen
+
+        def noted(*args, **kwargs):
+            used.append(threading.get_ident())
+            started.append(start(*args, **kwargs))
+            return started[-1]
+        with patch.object(subprocess, 'Popen', noted):
+            self.assertEqual(await s.read_machine([sys.executable, '-c', 'print(\'{"online": true}\')']), {'online': True})
+            self.assertEqual(await s.read_machine([sys.executable, '-c', 'print("no reading")']), {'online': False})
+            self.assertEqual(await self.deck.command(sys.executable, '-c', 'print("read")'), 'read\n')
+            with self.assertRaisesRegex(Conflict, '^The check failed: no such model$'):
+                await self.deck.command(sys.executable, '-c', 'import sys; sys.exit("no such model")', failure='The check failed')
+            with self.assertRaises(TimeoutError):
+                await self.deck.command(sys.executable, '-c', 'import time; time.sleep(60)', timeout=.3)
+        self.assertEqual(await asyncio.to_thread(started[-1].wait, 5), -9)  # The one that took too long is gone.
+        write = lambda *_: used.append(threading.get_ident())
+        with patch.object(s, 'read_machine', self.slow_reading), patch.object(self.deck.db, 'prune', write), \
+                patch.object(self.deck.db, 'add_energy', write):
+            await self.deck.tick()
+            for at in (1000.0, 1015.0):
+                s.RT.machines_at, s.RT.machines = at, [{'id': 'head', 'online': True, 'powerWatts': 50.0}]
+                with patch.object(s, 'telemetry', AsyncMock(return_value=s.RT.machines)):
+                    await self.deck.sample_power()
+        self.assertGreaterEqual(len(used), 7)
+        self.assertNotIn(threading.get_ident(), used)
 
     async def test_overlapping_disk_polls_share_one_reading_and_keep_it_a_minute_while_idle(self):
         with patch.object(self.deck, 'command', self.slow_disk):

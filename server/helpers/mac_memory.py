@@ -1,6 +1,12 @@
 """Conservative macOS unified-memory admission, with no privileged commands."""
+import json
 import re
 import subprocess
+import sys
+from pathlib import Path
+
+GPU_READER = Path(__file__).resolve().parent / 'mac_gpu.py'
+GPU_SECONDS = 3  # The reader takes about 0.2 s, and 0.5 s when it has no recent sample to start from.
 
 
 def parse_vm_stat(text):
@@ -28,10 +34,29 @@ def available_gib():
         return 0.0  # Unknown capacity must refuse a new model, never act as infinity.
 
 
+def gpu():
+    """What mac_gpu.py could read. It runs as a process of its own because the system libraries it calls can crash or
+    hang, which must never cost the memory reading that admission depends on."""
+    values = {}
+    try:
+        reader = subprocess.Popen([sys.executable, str(GPU_READER)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            lines = reader.communicate(timeout=GPU_SECONDS)[0]
+        except subprocess.TimeoutExpired as exc:
+            reader.kill()  # Not waited for: a process stuck inside a driver ends only when the driver answers.
+            reader.stdout.close()
+            lines = exc.output or b''
+        for line in lines.splitlines():
+            values.update(json.loads(line))
+    except (OSError, ValueError):
+        pass
+    return values
+
+
 def telemetry():
     try:
         total = int(subprocess.check_output(['/usr/sbin/sysctl', '-n', 'hw.memsize'], text=True, timeout=5)) / 2**30
         available = available_gib()
-        return {'online': available > 0, 'memoryTotalGiB': round(total, 1), 'memoryAvailableGiB': round(available, 1)}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {'online': False}
+    return {**gpu(), 'online': available > 0, 'memoryTotalGiB': round(total, 1), 'memoryAvailableGiB': round(available, 1)}

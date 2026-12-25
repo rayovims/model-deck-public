@@ -12,7 +12,12 @@ import {
 import { Choice, ErrorBox } from './deck-controls';
 import { deckApi, tokens } from '@/lib/deck-api';
 import { modelDefaults, outputLimit } from '@/lib/model-settings';
-import { modelMachine, modelTitle, type Fleet } from '@/lib/machines';
+import {
+  modelMachine,
+  modelTitle,
+  type Fleet,
+  type reloadCost,
+} from '@/lib/machines';
 import type { Model } from '@/lib/deck-types';
 import { NInferControls, ninferMissing } from './ninfer-controls';
 
@@ -83,10 +88,12 @@ export function ModelSettings({
   refresh,
   notify,
   known,
+  cost,
 }: {
   model: Model;
   known?: Fleet;
   locked: boolean;
+  cost: ReturnType<typeof reloadCost>;
   close: () => void;
   refresh: () => void;
   notify: (text: string, tone?: 'success' | 'failure') => void;
@@ -157,6 +164,7 @@ export function ModelSettings({
         ...(parallelEditable ? { parallel: Number(parallel) } : {}),
         ...(imagesEditable ? { maxImages: Number(images) } : {}),
         ...(ninfer ? { ninfer } : {}),
+        ...(cost ? { unloads: cost.unloads } : {}),
       });
       refresh();
       close();
@@ -354,6 +362,7 @@ export function ModelSettings({
               while a customer session is active.
             </p>
           )}
+          {cost && runtimeChanged && <p className="helper">{cost.text}</p>}
           {model.capabilities?.contextEditable && (
             <div className="dialog-actions">
               <Button
@@ -362,8 +371,12 @@ export function ModelSettings({
                 onClick={() => void applyContext()}
               >
                 {model.capabilities?.contextMode === 'clone'
-                  ? 'Create personal profile'
-                  : 'Apply runtime settings and reload'}
+                  ? cost
+                    ? `Unload ${cost.count} and create personal profile`
+                    : 'Create personal profile'
+                  : cost
+                    ? `Unload ${cost.count}, apply and reload`
+                    : 'Apply runtime settings and reload'}
               </Button>
             </div>
           )}

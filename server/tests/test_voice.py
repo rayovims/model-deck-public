@@ -39,7 +39,8 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         support.configure(self.root, catalog=SPEECH_CATALOG)
-        self.patches = [patch.object(s, 'RT', s.Runtime()), patch.object(s, 'running', AsyncMock(return_value=[SPEECH, MODEL]))]
+        self.patches = [patch.object(s, 'RT', s.Runtime()), patch.object(s, 'running', AsyncMock(return_value=[SPEECH, MODEL])),
+                        patch.object(s, 'read_machine', AsyncMock(return_value={'online': True}))]
         for p in self.patches: p.start()
         self.spoken, self.speech_status, self.hold, self.speaking = [], 200, None, asyncio.Event()
         self.reply_audio = wav(1.5, level=100)

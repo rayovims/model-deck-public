@@ -18,6 +18,7 @@ import secrets
 import signal
 import subprocess
 import shlex
+import sys
 import time
 import urllib.parse
 from contextlib import asynccontextmanager
@@ -32,9 +33,11 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import anthropic, fleetview, names, ninfer, recipes, responses
 from .fleet import NVIDIA_KINDS, helper, model_memory
-from .images import validate_images
-from .residency import MemoryChoice, Unreached
+from .images import fit_images, validate_images
+from .prefill import StreamMeasurements
+from .residency import MemoryChoice, Unreached, WouldUnload
 from .store import Store, Conflict, StateError, Unreadable
+from .tasks import run_program
 
 MAX_BODY = 64 * 1024 * 1024
 # llama-swap event streams relayed to LAN browsers at once. They have their own connection pool, so open streams
@@ -46,7 +49,7 @@ ALERT_DEBOUNCE = 300
 # drains its socket long before this; one that stops would otherwise hold its inference slot until the request deadline.
 WRITE_WAIT = 30
 STOP_ALERT_SECONDS = 1  # The longest a stop waits for its own alert to be delivered.
-DEFAULT_LOAD_SECONDS = 300
+FASTEST_READ_GIB = 5  # A second. A load timed faster than this ended before its weights were in memory.
 WAKE_LIMIT, SLEEP_LIMIT = 120, 90  # Seconds a wake or a sleep may take before the state says it did not happen.
 BACKEND_NAMES = {'llama-server', 'ds4-server'}
 log = logging.getLogger('model-deck')  # Tracebacks and operations only; never prompts, payloads, or headers.
@@ -90,14 +93,18 @@ def error(message,status=409,code='resource_locked'):
     return JSONResponse({'error':{'message':message,'type':code,'code':code}},status_code=status)
 
 REJECTED='The model rejected the request. Check its supported limits.'
-def rejection(status,body):
+def rejection(status,body,ollama=False):
     """A backend's refusal for the client: a 4xx names why in one line, without paths; a 5xx stays generic.
 
     A bare "rejected" hid NInfer's "Unexpected reasoning effort high" from Claude Code for a day (2026-10-21).
     """
     if not 400<=status<500: return REJECTED
-    try: detail=json.loads(body)['error']['message']
-    except (ValueError,TypeError,KeyError): return REJECTED
+    try: said=json.loads(body)
+    except ValueError: return REJECTED
+    if not isinstance(said,dict): return REJECTED
+    fault=said.get('error')
+    detail=fault.get('message') if isinstance(fault,dict) else said.get('message') or said.get('detail')  # SGLang's flat error, FastAPI's.
+    if ollama and isinstance(fault,str): detail=fault  # Its own routes' error is the sentence itself.
     if not isinstance(detail,str): return REJECTED
     # Template errors put the reason on their last line; earlier lines quote the template.
     line=[part.strip() for part in detail.strip().splitlines() if part.strip()][-1:] or ['']
@@ -116,8 +123,10 @@ class Runtime:
         self.launchers=(None,{}) # The llama-swap configuration last parsed and each model's program in it (launchers()).
         self.machines=[]
         self.machines_at=0
+        self.worked_at={} # When each group of machines read together was last seen at work.
         self.machines_task=None # The head pair's reading in flight; callers that find the readings old share it.
         self.standalone={}    # Standalone machine readings by registry id: reading, at, due and the refresh task.
+        self.listed_at=None   # When a LAN client first asked for the machines' readings (machine_rows()).
         self.head_silent=False  # Whether the head's llama-swap missed its last listing read.
         self.views={}         # Each standalone machine's last llama-swap answers by registry id (fleetview.py).
         self.power={}         # Power state by registry id for the machines with Wake-on-LAN and sleep control.
@@ -154,7 +163,7 @@ def deck_observe(ident,chunk=None,event=None,phase=None,request_info=None,http_s
             if event is not None: trace.event(event)
             if phase is not None:
                 trace.phase(phase)
-                # vLLM sends no progress events; the server measures this phase itself.
+                # Not every runtime streams its progress; the server reads the others' figures beside the stream.
                 if phase=='processing': deck.watch_prefill(ident)
 
 def alert(kind,message,priority=None):
@@ -200,9 +209,10 @@ def swap_base(model):
     return FLEET.by_id[machine]['swapUrl']
 
 def machine_name(machine):
-    """How admission messages name a lane: the Spark pair shares one, each standalone machine has its own."""
+    """How admission messages name a lane: the Sparks share one, each standalone machine has its own."""
     record=FLEET.by_id.get(machine)
     if record and record['role']=='standalone': return record['name']
+    if len(FLEET.sparks)>2: return 'the DGX Spark cluster'
     return 'the '+FLEET.pair['name'] if FLEET.pair else FLEET.head['name']
 
 def sentence_start(text): return text[:1].upper()+text[1:]
@@ -236,7 +246,7 @@ def lane_entries(machine,exclude=None):
 def lane_state():
     """What each machine lane serves, waits on and holds right now."""
     deck=deck_runtime()
-    lanes=[{'id':'head','machines':['head',*([FLEET.partner['id']] if FLEET.partner else [])]}]
+    lanes=[{'id':'head','machines':['head',*(m['id'] for m in FLEET.partners)]}]
     lanes+=[{'id':m['id'],'machines':[m['id']]} for m in FLEET.standalone]
     locked=quarantined()
     for lane in lanes:
@@ -348,6 +358,14 @@ def missing_launchers():
                             'Install it, or choose another model.')
     return missing
 
+def missing_weights(model):
+    """Why a qualified model cannot start when every file its catalog entry lists is gone from the head, or None. One
+    left is enough to offer it: some entries also list a cache the runtime rebuilds."""
+    storage=CATALOG.get(deck_runtime().source_model(model),{}).get('storage')
+    if not storage or any((Path(FLEET.head['storageHome'])/path).exists() for path in storage['paths']): return None
+    return (f"This model's files are no longer on {FLEET.head['name']}, so it can't start there. "
+            'Copy them back, or choose another model.')
+
 def qualified_profiles():
     """A launcher left in llama-swap without a matching profile cannot serve a gateway request."""
     return {**PROFILES,**deck_runtime().profiles()}
@@ -363,9 +381,10 @@ async def catalog():
     for m in rows:
         profile=profiles.get(m['id'])
         if not profile: continue # A model llama-swap lists without a catalog or Deck profile is not offered.
+        reason=FLEET.too_many(profile) or missing.get(m['id']) or missing_weights(m['id'])
         result.append({'id':m['id'],'name':m.get('name',m['id']),'machine':'head',**profile,'typicalLoadSeconds':typical_load_seconds(m['id']),
-                       'available':m['id'] not in missing,'status':m.get('status',{}).get('value','unloaded')})
-        if m['id'] in missing: result[-1]['unavailableReason']=missing[m['id']]
+                       'available':not reason,'status':m.get('status',{}).get('value','unloaded')})
+        if reason: result[-1]['unavailableReason']=reason
         with contextlib.suppress(Exception):  # A date is never worth a failed listing.
             added=added_at(m['id']); loads=DB.load_history().get(m['id'])
             result[-1].update(addedAt=added[0],addedFrom=added[1],lastLoadedAt=loads[1] if loads else None,recentLoads=loads[2] if loads else 0)
@@ -421,7 +440,7 @@ def memory_need(model):
     """GiB that must be available before this model is started: the profile's memoryGiB, else the head's default."""
     profile=PROFILES.get(model) or deck_runtime().profiles().get(model,{})
     head=FLEET.head['memory']
-    return float(profile.get('memoryGiB',head['weightsMaxGiB'] if profile.get('nodes')==2 else head['defaultModelGiB']))
+    return float(profile.get('memoryGiB',head['weightsMaxGiB'] if profile.get('nodes',1)>1 else head['defaultModelGiB']))
 
 def started_by_llama_swap(pid):
     """Whether a process belongs to llama-swap's own service, which its orphans never leave. Anyone else's llama-server
@@ -508,6 +527,7 @@ async def unload():
     await asyncio.gather(*(unload_mac(m) for m in FLEET.standalone))
     await clear_other_domain('llama')
     end_load(record=False)
+    deck_runtime().gives_back([m['id'] for m in FLEET.sparks])  # settle_memory waits for the head alone.
     return await settle_memory()
 
 async def unload_machine(machine,need=None):
@@ -525,6 +545,7 @@ async def unload_machine(machine,need=None):
     (await RT.http.post(LLAMA+'/api/models/unload',timeout=180)).raise_for_status()
     await clear_other_domain('llama')
     end_load(record=False)
+    deck_runtime().gives_back([m['id'] for m in FLEET.sparks])
     return await settle_memory(need)
 
 def cut_off_operation():
@@ -550,6 +571,7 @@ def as_expected(kind,model,rows):
 async def recover_cut_off(machine,kind,model):
     """Unload what an operation cut short by a restart may have left half done: the whole fleet for a fleet-wide one, else
     only its machine, and that only when the machine's llama-swap shows something other than what the operation expected.
+    The load or unload of a model ends that model alone where others serve beside it: they are no part of it.
     Returns what was unloaded: '' for every machine, a machine id, or None."""
     if machine=='':
         if await unload() is False: raise RuntimeError('Model memory did not settle after restart.')
@@ -562,6 +584,10 @@ async def recover_cut_off(machine,kind,model):
         if not standalone: raise
         return None  # A standalone machine that does not answer runs nothing, as every fleet read takes it.
     if as_expected(kind,model,rows): return None
+    if kind in ('load','unload') and any(r.get('model')!=model and r.get('state')=='ready' for r in rows):
+        # llama-swap may not know the model any more, and to unload it is an error then.
+        if any(r.get('model')==model for r in rows): await deck_runtime().stop(model)
+        return None
     if await unload_machine(machine) is False: raise RuntimeError('Model memory did not settle after restart.')
     return machine
 
@@ -578,12 +604,11 @@ def added_at(model):
     return DB.added(model,backfill)
 
 def typical_load_seconds(model):
-    """Median of the last five measured loads, else the profile's typicalLoadSeconds, else a flat default."""
-    measured=DB.typical_load_seconds(model)
+    """The store's measurement, else the profile's typicalLoadSeconds; None when there is neither."""
+    measured=DB.typical_load_seconds(model,memory_need(model)/FASTEST_READ_GIB)
     if measured: return measured
-    profile=PROFILES.get(model,{})
-    try: return max(1,int(profile.get('typicalLoadSeconds') or DEFAULT_LOAD_SECONDS))
-    except (TypeError,ValueError): return DEFAULT_LOAD_SECONDS
+    try: return max(1,int(PROFILES.get(model,{})['typicalLoadSeconds']))
+    except (KeyError,TypeError,ValueError): return None
 
 def begin_load(model):
     """Start tracking a model load. One load is tracked at a time; a repeat for the same model keeps its clock."""
@@ -596,7 +621,7 @@ def begin_load(model):
         RT.events_task=asyncio.get_running_loop().create_task(watch_load_logs(RT.load,swap_base(model)))
     return RT.load
 
-def end_load(model=None,record=True):
+def end_load(model=None,record=True,answered=True):
     """Stop tracking the load in flight; record its duration when it completed. Returns the seconds or None."""
     load=RT.load
     if not load or (model and load['model']!=model): return None
@@ -604,12 +629,13 @@ def end_load(model=None,record=True):
     if RT.events_task and not RT.events_task.done(): RT.events_task.cancel()
     RT.events_task=None
     seconds=max(1,round(time.monotonic()-load['began']))
-    if record: DB.record_load(load['model'],seconds)
+    if record: DB.record_load(load['model'],seconds,answered=answered)
     return seconds
 
 def load_progress():
     """Progress of the load in flight: the best of memory growth, elapsed time and backend log hints.
-    Never decreases within one load and stays below 1 until the model is actually ready."""
+    Never decreases within one load and stays below 1 until the model is actually ready. typicalSeconds is 0 for a model
+    nobody has timed: the iPhone app reads both as numbers and drops the whole fleet state over a null."""
     load=RT.load
     if not load: return None
     elapsed=time.monotonic()-load['began']
@@ -620,12 +646,13 @@ def load_progress():
         # Memory still being released by the previous model raises the baseline instead of counting as progress.
         if available>load['baseline']: load['baseline']=available
         memory=min(1.0,max(0.0,(load['baseline']-available)/max(1.0,memory_need(load['model']))))
-    candidates={'log':load.get('log') or 0.0,'memory':memory,'time':min(0.95,max(0.0,elapsed/load['typical']))}
+    typical=load['typical']
+    candidates={'log':load.get('log') or 0.0,'memory':memory,'time':min(0.95,max(0.0,elapsed/typical)) if typical else 0.0}
     source=max(candidates,key=candidates.get)
     fraction=min(0.99,candidates[source])
     if fraction>load['best']: load['best'],load['source']=fraction,source
     return {'model':load['model'],'fraction':round(load['best'],3),'elapsedSeconds':int(elapsed),
-            'typicalSeconds':load['typical'],'source':load['source']}
+            'typicalSeconds':typical or 0,'source':load['source']}
 
 PERCENT=re.compile(r'(?<![.\d])(\d{1,3}(?:\.\d+)?)\s?%')
 RATIO=re.compile(r'\b(\d+)/(\d+)\b')
@@ -713,41 +740,52 @@ o['fabricMbps']=max(s,default=0)
 print(json.dumps(o))"""
 
 async def read_machine(cmd):
-    p=None
-    try:
-        p=await asyncio.create_subprocess_exec(*cmd,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
-        out,_=await asyncio.wait_for(p.communicate(),10)
-        return json.loads(out)
-    except Exception:
-        return {'online':False}
-    finally:
-        # Also on cancellation: the usage ledger's power reading is cancelled when the server stops.
-        if p is not None and p.returncode is None:
-            p.kill(); await p.wait()
+    try: return json.loads((await run_program(cmd,10))[1])
+    except Exception: return {'online':False}
 
-async def telemetry():
-    """The head's and its partner's readings, in that order. Standalone machines are read by standalone_telemetry."""
-    if time.time()-RT.machines_at<(3 if RT.requests else 15): return RT.machines # Requests in flight refresh the readings faster.
+SETTLING_SECONDS=8 # How long after its work a GPU's power still falls, so the readings keep up with it.
+
+def reading_interval(group,readings):
+    """Seconds between two readings of the machines read together: few while requests run or one of their GPUs computes,
+    since a client may reach a model past this server, and until the power has settled after that."""
+    if RT.requests or any((r.get('gpuUtilization') or 0)>=10 for r in readings): RT.worked_at[group]=time.time()
+    return 3 if time.time()-RT.worked_at.get(group,0)<SETTLING_SECONDS else 15
+
+def schedule_sparks_reading():
+    """The Sparks' next reading, started if the last one is old, or None while it is fresh."""
+    if time.time()-RT.machines_at<reading_interval('head',RT.machines): return None
     # Owner polls arrive together: each used to start its own python3 and ssh while a reading was already on its way.
     if RT.machines_task is None or RT.machines_task.done(): RT.machines_task=asyncio.create_task(read_pair())
-    return await asyncio.shield(RT.machines_task)
+    return RT.machines_task
+
+async def telemetry():
+    """The head's and its partners' readings, in that order. Standalone machines are read by standalone_telemetry."""
+    reading=schedule_sparks_reading()
+    return await asyncio.shield(reading) if reading else RT.machines
 
 async def read_pair():
-    pair=[FLEET.head,*([FLEET.partner] if FLEET.partner else [])]
+    sparks=[FLEET.head,*FLEET.partners]
     commands=[['python3','-c',TELEMETRY]]
-    if FLEET.partner: commands.append(['ssh','-o','BatchMode=yes','-o','ConnectTimeout=4',FLEET.partner['ssh'],'python3 -c '+shlex.quote(TELEMETRY)])
+    commands+=[['ssh','-o','BatchMode=yes','-o','ConnectTimeout=4',m['ssh'],'python3 -c '+shlex.quote(TELEMETRY)] for m in FLEET.partners]
     values=await asyncio.gather(*(read_machine(cmd) for cmd in commands))
     if FLEET.head['kind']=='linux-pc' and values[0].get('online') and (card:=await asyncio.to_thread(model_memory,'linux-pc')):
         values[0].update(memoryAvailableGiB=round(card[0],1),memoryTotalGiB=round(card[1],1))
-    RT.machines=[{**v,'id':m['id'],'name':m['name']} for m,v in zip(pair,values)]
+    RT.machines=[{**v,'id':m['id'],'name':m['name']} for m,v in zip(sparks,values)]
     RT.machines_at=time.time()
+    note_free(RT.machines)
     return RT.machines
+
+def note_free(readings):
+    """Keeps the most memory each Spark was seen to have free: what it has with no model loaded."""
+    most=json.loads(DB.setting('deck.most-free','{}'))
+    more={r['id']:r['memoryAvailableGiB'] for r in readings if finite_number(r.get('memoryAvailableGiB')) and r['memoryAvailableGiB']>most.get(r['id'],0)}
+    if more: DB.set_setting('deck.most-free',json.dumps({**most,**more}))
 
 def probe_interval(machine):
     """How often a standalone machine's helper is asked: quickly while requests run or its power is changing, rarely while it sleeps."""
     if RT.power.get(machine,{}).get('state') in ('waking','sleeping'): return 4
     if not reachable(machine): return 30
-    return 3 if RT.requests else 15
+    return reading_interval(machine,[RT.standalone[machine]['reading']])
 
 def settle_power(machine,online):
     """Power state follows the helper's answer: a waking machine that answers is awake, a sleeping one that stops
@@ -771,6 +809,10 @@ async def refresh_standalone(machine):
     # One missed probe from a machine that was answering is usually a dropped connection, not a machine that went
     # away: it is asked once more before it reads as offline or asleep, and its last reading stands meanwhile.
     if not value.get('online') and entry['reading'].get('online'): value=await read_machine(helper_argv(machine,'telemetry'))
+    # A machine too busy to answer over SSH in time is not gone while its llama-swap still answers: only its figures are unknown.
+    if not value.get('online') and entry['reading'].get('online'):
+        await fleetview.refresh(RT.http,[FLEET.by_id[machine]],reachable,RT.views)
+        if fleetview.serving(RT.views,machine): value={'online':True}
     before=entry['reading']
     entry.update(reading=value,at=time.time(),due=time.time()+probe_interval(machine))
     settle_power(machine,bool(value.get('online')))
@@ -812,7 +854,8 @@ async def clear_stopped_runtimes(machine,before,reading):
 
 def schedule_standalone_probe(machine):
     entry=RT.standalone.setdefault(machine,{'reading':{'online':False},'at':0,'due':0,'task':None})
-    if (entry['task'] is None or entry['task'].done()) and time.time()>=entry['due']:
+    # Work that began since the last reading does not wait for the time set then.
+    if (entry['task'] is None or entry['task'].done()) and time.time()>=min(entry['due'],entry['at']+probe_interval(machine)):
         entry['task']=asyncio.create_task(refresh_standalone(machine))
     return entry
 
@@ -826,9 +869,35 @@ async def standalone_telemetry():
     if first: await asyncio.gather(*first,return_exceptions=True)
     return {m['id']:RT.standalone[m['id']]['reading'] for m in FLEET.standalone}
 
+# What the keyless LAN gateway tells of a machine's reading, under the names it uses: no address, user or process.
+LISTED_FIGURES={'powerWatts':'powerWatts','gpuUtilization':'gpuUtilization','temperature':'temperatureC',
+                'memoryTotalGiB':'memoryTotalGiB','memoryAvailableGiB':'memoryAvailableGiB'}
+FIRST_READING_SECONDS=2 # How long after a start the listings wait for the machines' first readings.
+
+def last_readings():
+    """Each machine's last reading and when it was taken, by registry id. The Sparks are read together, the others apart."""
+    return {**{r['id']:(r,RT.machines_at) for r in RT.machines},**{ident:(e['reading'],e['at']) for ident,e in RT.standalone.items()}}
+
+async def machine_rows():
+    """Every machine's last reading, for the LAN listings. Asking starts the next ones at the pace the owner's pages
+    keep them, so they stay fresh with no page open, and waits for none but a first. A machine that is asleep gets the
+    same rare probe as from those pages and no wake packet. A figure a machine does not give is left out."""
+    probes=[(RT.machines_at,schedule_sparks_reading())]+[(e['at'],e['task']) for e in (schedule_standalone_probe(m['id']) for m in FLEET.standalone)]
+    if RT.listed_at is None: RT.listed_at=time.monotonic()
+    left=RT.listed_at+FIRST_READING_SECONDS-time.monotonic()
+    first=[task for at,task in probes if not at and task and not task.done()]
+    if first and left>0: await asyncio.wait(first,timeout=left)
+    readings=last_readings()
+    rows=[]
+    for m in FLEET.machines:
+        reading,at=readings.get(m['id'],({},0))
+        rows.append({'id':m['id'],'name':m['name'],'online':bool(reading.get('online')),
+                     **{name:reading[key] for key,name in LISTED_FIGURES.items() if finite_number(reading.get(key))},**({'readAt':at} if at else {})})
+    return rows
+
 def fleet_readings(pair,standalone):
-    """Readings keyed by registry id: the head and the partner take the pair's readings in order, each standalone machine its own."""
-    ids=['head']+([FLEET.partner['id']] if FLEET.partner else [])
+    """Readings keyed by registry id: the head and its partners take the pair's readings in order, each standalone machine its own."""
+    ids=['head']+[m['id'] for m in FLEET.partners]
     return {**dict(zip(ids,pair)),**standalone}
 
 async def status():
@@ -985,13 +1054,14 @@ async def enter_request(model, domain='llama', ident=None, meta=None, wait=True,
     queued=False
     deck=deck_runtime()
     try:
-        missing=missing_launchers().get(model) if domain=='llama' else None
+        missing=FLEET.too_many(qualified_profiles().get(model,{})) or missing_launchers().get(model) or missing_weights(model) if domain=='llama' else None
         while True:
-            await deck.comfy.refuse(machine_of(model) if domain == "llama" else "head", reject=not wait)
             # Read before the lock: every admission and every finished request waits on it, so a slow runtime must
             # never be asked while it is held. The lane state below is read under the lock each pass.
             own=lane_of(machine_of(model))
             loaded=await running(lane=own) if domain=='llama' else []
+            await deck.comfy.refuse(machine_of(model) if domain == "llama" else "head", reject=not wait, loaded=model in loaded)
+            if domain=='llama': loaded=await running(lane=own)  # A probe can take seconds, and a model can come or go meanwhile.
             if missing and model not in loaded: raise Conflict(missing)
             ready=set(await running(ready=True,lane=own)) if model in loaded else set()
             async with RT.slots:
@@ -1003,11 +1073,15 @@ async def enter_request(model, domain='llama', ident=None, meta=None, wait=True,
                 waiting=[v for v in others.values() if v.get('queued')]
                 active={k:v for k,v in others.items() if not v.get('queued')}
                 mine=RT.requests[ident]['queuedAt'] if queued else time.time()
-                ahead=any(v['queuedAt']<mine for v in waiting)
+                if queued and 'refused' in RT.requests[ident]: raise Conflict(RT.requests[ident]['refused'])
+                # A model is ready for llama-swap before it has answered (first_answer), and until then its load may still
+                # end it. Whoever waits for that stands in nobody's way.
+                starts={v['model'] for v in active.values() if v.get('cold') or v.get('up')} if deck.resident_models else set()
+                ahead=any(v['queuedAt']<mine and v['model'] not in starts for v in waiting)
                 if (meta or {}).get('ephemeral') and model not in ready:
                     raise Conflict('This model is no longer loaded. Choose Load in the model picker before sending a message.')
                 cold=domain=='llama' and model not in loaded
-                serving=model in ready and all(not v.get('deckControl') and v['model'] in ready for v in active.values())
+                serving=model in ready and model not in starts and all(v.get('up') if v.get('deckControl') else v['model'] in ready or v.get('releasing') for v in active.values())
                 # The load tracker and the control marker are single, so a cold start also waits for a load or control operation on any machine.
                 loading=cold and any(k!=ident and not v.get('queued') and (v.get('cold') or v.get('deckControl')) for k,v in RT.requests.items())
                 admitted=not ahead and (serving or not active) and not loading and not deck.comfy.busy(machine)
@@ -1022,8 +1096,9 @@ async def enter_request(model, domain='llama', ident=None, meta=None, wait=True,
                     name=machine_name(machine)
                     if loading and not active:
                         raise Conflict('Another model is loading or a model operation is running. Wait for it to finish before this model loads.')
-                    raise Conflict(f'A model load or control operation is running on {name} and needs it to itself. Wait for it to finish.' if model in ready
-                                   else f'Another request is running on {name}. Loading a model needs the machine to itself; wait for it to finish.')
+                    if others and model not in ready and not any(v.get('deckControl') or v.get('cold') for v in active.values()):
+                        raise Conflict(deck.answering_words(lane_of(machine),exclude=ident))
+                    raise Conflict(f'A model load or control operation is running on {name} and needs it to itself. Wait for it to finish.')
                 if not queued:
                     queued=True
                     RT.requests[ident]={'model':model,'machine':machine,'task':asyncio.current_task(),'deadline':deadline,'cold':False,'queued':True,'queuedAt':mine}
@@ -1046,8 +1121,9 @@ async def enter_request(model, domain='llama', ident=None, meta=None, wait=True,
         RT.requests.pop(ident,None)
         with contextlib.suppress(Exception):
             trace=deck.traces.get(ident)
-            if trace and queued and isinstance(exc,Conflict): trace.finish('failed',str(exc))
-            else: deck.trace_finish(ident,False)
+            if trace and isinstance(exc,Conflict): trace.finish('failed',str(exc))
+            elif isinstance(exc,Exception): deck_observe(ident,event={'error':True})
+            deck.trace_finish(ident,False)
         async with RT.slots: RT.slots.notify_all()
         raise
 
@@ -1061,12 +1137,13 @@ async def admit_lan(request,model,domain,client='api',ephemeral=False):
     meta={'client':client,'receivedAt':request.scope.get('model-deck.receivedAt')}
     if ephemeral: meta['ephemeral']=True
     # An ephemeral request keeps no prompt or answer, but it is recorded like any other so the owner's history shows it ran.
-    admission=asyncio.ensure_future(enter_request(model,domain=domain,meta=meta))
+    ident=secrets.token_hex(12)
+    admission=asyncio.ensure_future(enter_request(model,domain=domain,ident=ident,meta=meta))
     hangup=asyncio.ensure_future(request.receive())
     try:
         await asyncio.wait({admission,hangup},return_when=asyncio.FIRST_COMPLETED)
         if not admission.done(): raise ClientHungUp()
-        ident,deadline=admission.result()
+        deadline=admission.result()[1]
         if hangup.done():
             await finish_request(ident,False)
             raise ClientHungUp()
@@ -1076,6 +1153,9 @@ async def admit_lan(request,model,domain,client='api',ephemeral=False):
             if not task.done():
                 task.cancel()
                 with contextlib.suppress(BaseException): await task
+                # anyio takes a cancel that comes as its connection stands for its own, and the admission goes through.
+                if task is admission and ident in RT.requests: await finish_request(ident,False)
+        request.scope['model-deck.recorded']=ident in deck_runtime().traces
 
 async def unless_hung_up(request,work):
     """Wait for work while the client waits for a whole answer. A client that hangs up cancels it, and with it the
@@ -1139,6 +1219,30 @@ class Ending:
         self.seen=self.MARK.search(data) is not None
         self.tail=data[-40:]  # A mark split across two chunks is found in the next one.
 
+KEEPALIVE_SECONDS,COUNT_SECONDS=10,1
+
+class Quiet:
+    """What goes into a stream while the model sends nothing: a keep-alive every 10 seconds and, for a client that takes
+    prompt progress, the exact counts dgpp and SGLang keep beside the reply, as the chunk llama.cpp puts in its own.
+    An estimate stays in the trace, and nothing is put inside an event that has not ended. In Ollama's stream it is a
+    space, since its clients read each line as JSON and stop at a blank one."""
+    def __init__(self,deck,ident,progress):
+        self.deck,self.ident,self.progress=deck,ident,progress
+        self.moved,self.waited,self.whole,self.line=StreamMeasurements(),0,True,True
+    def pace(self): return COUNT_SECONDS if self.progress and self.ident in self.deck.prefill_tasks else KEEPALIVE_SECONDS
+    def passed(self,chunk): self.waited,self.whole,self.line=0,chunk.endswith((b'\n\n',b'\r\n\r\n')),chunk.endswith(b'\n')
+    def frame(self,waited,keepalive):
+        self.waited+=waited
+        trace=self.deck.traces.get(self.ident) if self.progress and self.whole else None
+        if trace and trace.first is None and trace.data['promptProgressSource']=='runtime' and (
+                count:=self.moved.observe({'prompt_progress':trace.data['promptProgress']})):
+            self.waited=0
+            return ('data: '+json.dumps({'choices':[],'prompt_progress':count})+'\n\n').encode()
+        # Inside a line it would break the event, and a tool call can lose a piece that way.
+        if self.waited<KEEPALIVE_SECONDS or not self.line: return None
+        self.waited=0
+        return keepalive
+
 async def stream_upstream(path,payload,base,ident,deadline,as_sse=True,release_request=True,translated=False):
     response=None
     task=None
@@ -1157,30 +1261,37 @@ async def stream_upstream(path,payload,base,ident,deadline,as_sse=True,release_r
                 task=asyncio.create_task(deck.ensure_resident(model,deadline,ident))
                 while not task.done():
                     done,_=await asyncio.wait({task},timeout=10)
-                    if not done: yield b': loading or making room\n\n' if as_sse else b'\n'
+                    if not done: yield b': loading or making room\n\n' if as_sse else b' '
                 await task
                 RT.requests[ident]['cold']=False  # Ready: later loads and controls stop waiting on this request.
             deck_observe(ident,request_info=(path,payload,base))
-            req=RT.http.build_request('POST',base+path,json=payload,timeout=httpx.Timeout(LOAD_TIMEOUT+3600,connect=10))
-            # A warm model starts prefilling now; a cold one when its first byte arrives.
+            # A model that is ready starts prefilling now; one llama-swap has yet to load, when its first byte arrives.
             # Started before the request is sent so the counter baseline predates it.
-            if not cold: deck_observe(ident,phase='processing')
-            task=asyncio.create_task(RT.http.send(req,stream=True))
-            began=time.monotonic()
+            if resident or not cold: deck_observe(ident,phase='processing')
             if cold and not resident: begin_load(model)
-            while not task.done():
-                done,_=await asyncio.wait({task},timeout=10)
-                if not done: yield b': loading or processing\n\n' if as_sse else b'\n'
-                if time.monotonic()-began>LOAD_TIMEOUT+60: raise TimeoutError('Model startup exceeded the limit.')
-            response=await task
-            deck_observe(ident,http_status=response.status_code)
-            if response.status_code>=400:
-                deck_observe(ident,event={'error':True})
+            while True:
+                req=RT.http.build_request('POST',base+path,json=payload,timeout=httpx.Timeout(LOAD_TIMEOUT+3600,connect=10))
+                task=asyncio.create_task(RT.http.send(req,stream=True))
+                began=time.monotonic()
+                quiet=Quiet(deck,ident,as_sse and (translated or entry.get('progress')))
+                while not task.done():
+                    pace=quiet.pace()
+                    done,_=await asyncio.wait({task},timeout=pace)
+                    if not done and (frame:=quiet.frame(pace,b': loading or processing\n\n' if as_sse else b' ')): yield frame
+                    if time.monotonic()-began>LOAD_TIMEOUT+60: raise TimeoutError('Model startup exceeded the limit.')
+                response=await task
+                deck_observe(ident,http_status=response.status_code)
+                if response.status_code<400: break
                 # Do not forward stack traces or local paths from backend errors.
                 body=b''
                 with contextlib.suppress(Exception): body=(await response.aread())[:65536]
-                msg=rejection(response.status_code,body)
-                yield ('data: '+json.dumps({'error':{'message':msg,'code':'backend_error'}})+'\n\n').encode() if as_sse else (json.dumps({'error':msg})+'\n').encode()
+                msg=rejection(response.status_code,body,base==OLLAMA)
+                if translated and (again:=responses.amended(payload,response.status_code,msg)):
+                    payload=again
+                    await response.aclose()
+                    continue
+                deck_observe(ident,event={'error':True})
+                yield ('data: '+json.dumps({'error':{'message':msg,'code':'backend_error','status':response.status_code}})+'\n\n').encode() if as_sse else (json.dumps({'error':msg})+'\n').encode()
                 return
             if cold:
                 end_load(model)  # The first byte of the upstream response means the backend is up.
@@ -1195,13 +1306,16 @@ async def stream_upstream(path,payload,base,ident,deadline,as_sse=True,release_r
             # with_keepalive never fires during a long prefill; without this the client saw nothing for 5+ minutes,
             # Claude Code timed out and retried, and the hung-up request kept prefilling.
             quiet_since=time.monotonic()
-            async for chunk in with_keepalive(response.aiter_bytes(),10):
+            pace=quiet.pace()
+            async for chunk in with_keepalive(response.aiter_bytes(),pace):
                 if chunk is None:
-                    yield b': processing\n\n' if as_sse else b'\n'
-                    quiet_since=time.monotonic()
+                    if frame:=quiet.frame(pace,b': processing\n\n' if as_sse else b' '):
+                        yield frame
+                        quiet_since=time.monotonic()
                     continue
                 deck_observe(ident,chunk=chunk)
                 ending.feed(chunk)
+                quiet.passed(chunk)
                 if meter is None: yield chunk
                 else:
                     ready=meter.feed(chunk)
@@ -1239,6 +1353,7 @@ async def stream_upstream(path,payload,base,ident,deadline,as_sse=True,release_r
         # again at every await, so the release runs in its own task and is only waited for here.
         # A client may close immediately at [DONE], while suspended at yield. The marker
         # was already observed, even when HTTP EOF will never be read.
+        entry['releasing']=True
         await asyncio.shield(detach(release_stream(ident,model,cold,task,response,ending.seen,release_request)))
 
 async def with_keepalive(chunks,every):
@@ -1459,7 +1574,8 @@ async def perimeter(request,call_next):
     except ValueError: return error('Invalid content length.',400,'invalid_request')
     try:
         response=await call_next(request)
-        if response.status_code>=400 and request.method=='POST' and not ephemeral_chat(request) and request.url.path.rstrip('/').endswith(('chat/completions','v1/completions','v1/responses','api/chat','api/generate')):
+        # A request that reached a model has its own row, which says how it ended.
+        if response.status_code>=400 and request.method=='POST' and not request.scope.get('model-deck.recorded') and not ephemeral_chat(request) and request.url.path.rstrip('/').endswith(('chat/completions','v1/completions','v1/responses','v1/messages','api/chat','api/generate')):
             with contextlib.suppress(Exception): deck_runtime().trace_rejected(response.status_code)
         return response
     except Conflict as exc: return conflict_response(exc)
@@ -1503,7 +1619,9 @@ class Relay(StreamingResponse):
         finally:
             try: await self.body_iterator.aclose()
             finally:
-                if self.ident in RT.requests: await asyncio.shield(finish_request(self.ident))
+                # A release under way ends the request itself, once the model it was loading is unloaded.
+                entry=RT.requests.get(self.ident)
+                if entry and not entry.get('releasing'): await asyncio.shield(finish_request(self.ident))
 
 @app.exception_handler(Conflict)
 async def conflict_handler(request,exc): return conflict_response(exc)
@@ -1518,6 +1636,8 @@ def memory_choice_words(plan):
 def conflict_response(exc):
     if isinstance(exc, MemoryChoice):
         return JSONResponse({'error': {'message': str(exc), 'code': 'unload_required', 'memoryChoice': exc.memory_choice}}, status_code=409)
+    if isinstance(exc, WouldUnload):
+        return JSONResponse({'error': {'message': str(exc), 'type': 'resource_locked', 'code': 'resource_locked', 'unloads': exc.unloads}}, status_code=409)
     return error(str(exc),exc.status)
 
 async def raw_body(request):
@@ -1564,7 +1684,9 @@ async def responses_turn(request):
     match=await require_model(payload['model'])
     model=match['id']
     deck=deck_runtime()
-    chat,tools=responses.chat_request(payload,min(32768,max(1,match.get('context',32768)-1)),deck.capabilities(model)['effortLevels'])
+    caps=deck.capabilities(model)
+    chat,tools=responses.chat_request(payload,min(32768,max(1,match.get('context',32768)-1)),caps['effortLevels'],caps['thinking'])
+    fit_images(chat['messages'],caps.get('vision'))
     base=swap_base(model)
     chat=deck.personal_defaults(model,chat)
     chat,live=deck.live_fields(model,chat)
@@ -1577,6 +1699,9 @@ async def responses_turn(request):
         async with contextlib.aclosing(stream_upstream('/v1/chat/completions',chat,base,ident,deadline,translated=True)) as relay:
             async for chunk in relay:
                 for event in stream.feed(chunk): yield event
+                if stream.failure:
+                    deck_observe(ident,event={'error':True})
+                    break
         for event in stream.close(): yield event
     return Relay(events(),ident,media_type='text/event-stream')
 
@@ -1608,6 +1733,9 @@ async def messages_turn(request):
                 async with contextlib.aclosing(stream_upstream('/v1/chat/completions',chat,base,ident,deadline,translated=True)) as relay:
                     async for chunk in relay:
                         for event in stream.feed(chunk): yield event
+                        if stream.failure:
+                            deck_observe(ident,event={'error':True})
+                            break
                 for event in stream.close(): yield event
             return Relay(events(),ident,media_type='text/event-stream')
         # Without a stream nothing else releases the admission, so the trace and the lane's count end here.
@@ -1619,12 +1747,17 @@ async def messages_turn(request):
                     await deck.ensure_resident(model,deadline,ident)
                     RT.requests[ident]['cold']=False
                 deck_observe(ident,request_info=('/v1/chat/completions',chat,base))
-                try: r=await unless_hung_up(request,RT.http.post(base+'/v1/chat/completions',json=chat,timeout=LOAD_TIMEOUT+3600))
-                except ClientHungUp: return error('The client hung up before the answer was ready.',499,'client_hung_up')
-                deck_observe(ident,http_status=r.status_code)
-                if r.status_code>=400:
+                while True:
+                    try: r=await unless_hung_up(request,RT.http.post(base+'/v1/chat/completions',json=chat,timeout=LOAD_TIMEOUT+3600))
+                    except ClientHungUp: return error('The client hung up before the answer was ready.',499,'client_hung_up')
+                    deck_observe(ident,http_status=r.status_code)
+                    if r.status_code<400: break
+                    msg=rejection(r.status_code,r.content)
+                    if again:=responses.amended(chat,r.status_code,msg):
+                        chat=again
+                        continue
                     deck_observe(ident,event={'error':True})
-                    return anthropic_error(rejection(r.status_code,r.content),r.status_code,'api_error')
+                    return anthropic_error(anthropic.refused({'message':msg,'status':r.status_code}),r.status_code,'api_error')
                 completion=r.json()
                 deck_observe(ident,event=completion)
                 try: message=anthropic.message_response(completion,model)
@@ -1633,6 +1766,9 @@ async def messages_turn(request):
                     return anthropic_error(str(exc),502,'api_error')
                 completed=True
                 return JSONResponse(message)
+        except Exception:
+            deck_observe(ident,event={'error':True})
+            raise
         finally:
             await finish_request(ident,completed)
     except MemoryChoice as choice:
@@ -1652,7 +1788,8 @@ async def messages_count(request):
         model=match["id"]
         deck=deck_runtime()
         caps=deck.capabilities(model)
-        chat=anthropic.chat_request(payload,max(1,match.get("context",32768)-1),caps["effortLevels"],caps.get("vision"),caps.get("maxImages"))
+        # A count names no max_tokens, which only a turn needs.
+        chat=anthropic.chat_request({**payload,"max_tokens":1},max(1,match.get("context",32768)-1),caps["effortLevels"],caps.get("vision"),caps.get("maxImages"))
         base=swap_base(model)
         count=None
         with contextlib.suppress(Exception):
@@ -1661,8 +1798,7 @@ async def messages_count(request):
                 data=r.json()
                 tokens=data.get("tokens") if isinstance(data,dict) else None
                 if isinstance(tokens,list): count=len(tokens)
-        if count is None:
-            count=max(1,len(json.dumps(chat.get("messages",[])))//4)
+        if count is None: count=anthropic.estimated_tokens(chat)
         return JSONResponse({"input_tokens":count})
     except Conflict as exc:
         return anthropic_error(str(exc))
@@ -1670,33 +1806,43 @@ async def messages_count(request):
 async def launch_models():
     """What `model-deck launch` needs to set up an app for each model. Served on the keyless LAN gateway."""
     deck=deck_runtime()
+    rates=await asyncio.to_thread(deck.db.average_rates)
     rows=[]
     for m in await catalog():
         caps=deck.capabilities(m['id'])
         if caps.get('speech'): continue  # Agent apps chat; a speech model has nothing to offer them.
         managed=deck.db.get('profiles',m['id'])
-        machine=m.get('machine','head')
-        pair=FLEET.pair and machine=='head' and m.get('nodes',1)>1
-        row={'id':m['id'],'name':managed.get('name',m['name']) if managed else m['name'],'machine':machine,
-             'machineName':FLEET.pair['name'] if pair else FLEET.by_id.get(machine,{}).get('name',machine),'status':m['status'],'context':m.get('context'),'defaults':deck.defaults(m['id']),
+        row={'id':m['id'],'name':managed.get('name',m['name']) if managed else m['name'],'machine':m.get('machine','head'),
+             'machineName':FLEET.place(m),'machines':deck.machine_ids(m),'memoryGiB':deck.listed_requirement(m['id']),
+             'status':m['status'],'context':m.get('context'),'defaults':deck.defaults(m['id']),
              'capabilities':{k:caps.get(k) for k in ('effortLevels','thinking','thinkingKey','reasoningFormat','tools','vision')}}
         row.update({k:m.get(k) for k in ('typicalLoadSeconds','addedAt','addedFrom','lastLoadedAt','recentLoads')})
+        row.update(rates.get(m['id'],{}))
         # A controlled load may fail before the backend ever reports loading.
         # Publish that outcome so polling clients need neither guess nor retry.
         latest=next((op for op in reversed(list(deck.operations.values()))
                      if op.get('model')==m['id'] or (op.get('kind')=='unload' and not op.get('model'))),None)
         if latest and latest.get('kind')=='load':
             if latest['status']=='running': row['status']='loading'
-            elif latest['status'] in ('failed','cancelled') and m['status']=='unloaded':
+            # A request may have loaded the model since, which is no operation.
+            elif latest['status'] in ('failed','cancelled') and m['status']=='unloaded' and (m.get('lastLoadedAt') or 0)<latest['startedAt']:
                 row.update(status='failed',error=latest.get('error') or 'The model load stopped. Nothing was retried.')
         rows.append(row)
     return rows
+
+@app.head('/')
+async def heartbeat(request:Request):
+    """The ollama program asks for this before every command and goes no further when it is refused."""
+    return await gateway('',request) if listener(request)=='ollama' else error('Not found.',404,'not_found')
 
 @app.api_route('/{path:path}',methods=['GET','POST','DELETE','PUT','PATCH'])
 async def gateway(path:str,request:Request):
     ollama=listener(request)=='ollama'
     base=OLLAMA if ollama else LLAMA
     safe_reads={'health','running','v1/models','api/tags','api/ps','api/version','api/v1/models'}
+    if ollama and not path and request.method in ('GET','HEAD'): # "Ollama is running", as text.
+        r=await RT.http.get(base+'/',timeout=10)
+        return Response(r.content,status_code=r.status_code,media_type=r.headers.get('content-type','text/plain'))
     if not ollama and request.method=='GET' and path=='running' and FLEET.standalone:
         return JSONResponse({'running':await running_entries(listing=True)})
     if not ollama and request.method=='GET' and path=='v1/models':
@@ -1729,9 +1875,11 @@ async def gateway(path:str,request:Request):
     if not ollama and request.method=='GET' and path in names.CLI:
         source=CLI.read_text().replace('__MODEL_DECK_SERVER__',SETTINGS['publicApiBase'].removesuffix('/v1'),1)
         return Response(source,media_type='text/x-python; charset=utf-8')
+    if not ollama and request.method=='GET' and path in names.MACHINES: return JSONResponse({'machines':await machine_rows()})
     if not ollama and request.method=='GET' and path in names.MODELS:
-        return JSONResponse({'models':await launch_models(), 'features':{
-            'ephemeralChat':deck_runtime().resident_models, 'loadUnloadChoice':deck_runtime().resident_models}})
+        models,machines=await asyncio.gather(launch_models(),machine_rows())
+        return JSONResponse({'models':models, 'machines':machines, 'features':{
+            'ephemeralChat':deck_runtime().resident_models, 'loadUnloadChoice':deck_runtime().resident_models, 'machineReadings':True}})
     DB.assert_operator()
     ephemeral=ephemeral_chat(request)
     if ephemeral and not deck_runtime().resident_models:
@@ -1745,14 +1893,17 @@ async def gateway(path:str,request:Request):
         if not isinstance(data,dict): raise Unreadable('Send a JSON object with a model and its input.')
         model=data.get('model','')
         if ollama:
-            tags=await fetch_json(OLLAMA,'/api/tags')
-            if model not in {m['name'] for m in tags.get('models',[])}: raise Conflict('Choose an installed Ollama model.')
+            installed={m['name'] for m in (await fetch_json(OLLAMA,'/api/tags')).get('models',[])}
+            # A name without a tag is the one tagged latest, as Ollama reads it. Ollama gets the name as it was typed.
+            if model not in installed: model=f'{model}:latest'
+            if model not in installed: raise Conflict('Choose an installed Ollama model.')
         else:
             await require_model(model)
             base=swap_base(model)
         live=()
         if not ollama and path=='v1/chat/completions':
             deck=deck_runtime()
+            fit_images(data.get('messages'),deck.capabilities(model).get('vision'))
             data=deck.personal_defaults(model,data)
             data,live=deck.live_fields(model,data)
         # Opting out of capture does not grant any admission or control privilege.
@@ -1763,11 +1914,13 @@ async def gateway(path:str,request:Request):
             if ephemeral: ident,deadline=await admit_lan(request,model,'llama','api',ephemeral=True)
             else: ident,deadline=await admit_lan(request,model,'ollama' if ollama else 'llama')
         except ClientHungUp: return error('The client hung up while waiting for a sequence.',499,'client_hung_up')
-        # Only the desktop's opt-in private chat consumes these progress
-        # frames. Keep ordinary clients' streams unchanged. The gateway
-        # already requested progress on engines which support it.
-        if ephemeral and names.header(request,'progress')=='1':
+        # A client that asks for these progress frames gets them: the
+        # desktop's private chat, and Ownlight's metering in front of an
+        # agent. Every other stream stays as it is. The gateway already
+        # requested progress on engines which support it.
+        if names.header(request,'progress')=='1':
             live=tuple(field for field in live if field!='return_progress')
+            RT.requests[ident]['progress']=True
         if live: RT.requests[ident]['liveFields']=live
         wants_stream=data.get('stream',not path.startswith('v1/'))
         sse=path.startswith('v1/')
@@ -1784,10 +1937,13 @@ async def gateway(path:str,request:Request):
                     deck_observe(ident,http_status=r.status_code)
                     if r.status_code>=400:
                         deck_observe(ident,event={'error':True})
-                        return error(rejection(r.status_code,r.content),r.status_code,'backend_error')
+                        return error(rejection(r.status_code,r.content,ollama),r.status_code,'backend_error')
                     with contextlib.suppress(Exception): deck_observe(ident,event=r.json())
                     completed=True
                     return Response(r.content,status_code=r.status_code,media_type='application/json')
+            except Exception:
+                deck_observe(ident,event={'error':True})
+                raise
             finally:
                 await finish_request(ident,completed)
         return Relay(stream_upstream('/'+path,data,base,ident,deadline,sse),ident,media_type='text/event-stream' if sse else 'application/x-ndjson')
@@ -1826,11 +1982,22 @@ def end_relays():
     RT.stopping=True
     for upstream in list(RT.relays): detach(upstream.aclose())
 
+def stay_in_memory():
+    """Keeps this process's pages in memory (Linux). A big model's load pushed them out, and the server stood still for
+    up to 12 s while it read them back from the disk the model came from. Only where the service may lock as much as
+    it likes: at a limit, new memory would be refused instead."""
+    if not sys.platform.startswith('linux'): return
+    import ctypes, resource
+    if resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]!=resource.RLIM_INFINITY: return
+    current,future,onfault=1,2,4
+    if ctypes.CDLL(None,use_errno=True).mlockall(current|future|onfault): log.warning('This server could not be kept in memory: %s',os.strerror(ctypes.get_errno()))
+
 async def serve():
     """The owner API and the gateways until SIGTERM or SIGINT. A stop closes every listener at once and each finishes
     the requests it is serving; the application shuts down after the last of them, then the process ends as the
     signal asks."""
     import uvicorn
+    stay_in_memory()
     class Listener(uvicorn.Server):
         # uvicorn catches the signal per server, and each server passes it on only once it has drained, so the
         # listeners used to close one after another. serve() takes the signals for all of them instead.

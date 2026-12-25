@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  averageRate,
   contextUse,
   generationRate,
   percent,
+  promptRate,
   requestLog,
   sourceLabel,
 } from '../lib/live-metrics';
@@ -60,6 +62,39 @@ void test('generation rate sums live requests and falls back to runtime counters
   assert.equal(
     generationRate([trace({ status: 'processing' })], counters).value,
     null,
+  );
+});
+void test('an average is tokens over time, never a mean of speeds', () => {
+  const short = trace({ decodeTokenSum: 10, decodeMsSum: 1000 }),
+    long = trace({
+      decodeTokenSum: 990,
+      decodeMsSum: 9000,
+      prefillTokenSum: 4000,
+      prefillMsSum: 2000,
+    });
+  assert.equal(averageRate([short, long], 'decode'), 100);
+  assert.equal(averageRate([short, long], 'prefill'), 2000);
+  assert.equal(averageRate([short], 'prefill'), null);
+  assert.equal(averageRate([trace({ decodeTps: 30 })], 'decode'), null);
+});
+void test('a short prompt shows the least its prefill speed was, once it is read', () => {
+  const short = {
+    status: 'completed',
+    promptTokens: 9020,
+    cacheTokens: 9000,
+    promptTpsAtLeast: 151.24,
+  };
+  assert.equal(promptRate(trace(short)), '≥ 151.2 tok/s');
+  assert.equal(promptRate(trace({ ...short, status: 'processing' })), null);
+  assert.equal(
+    promptRate(trace({ ...short, promptTps: 2000, promptTpsAtLeast: null })),
+    '2000.0 tok/s',
+  );
+  assert.equal(promptRate(trace({ status: 'completed' })), null);
+  assert.equal(promptRate(undefined), null);
+  assert.equal(
+    requestLog([trace(short)], (m) => m, 'Model Deck')[1].text,
+    'prompt 9,020 tokens, 9,000 cached at ≥ 151.2 tok/s',
   );
 });
 void test('context use is bounded and formatted', () => {

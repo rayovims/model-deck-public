@@ -7,7 +7,7 @@ and address below still works, and the new name wins when only one is set.
 | Before | Now |
 | --- | --- |
 | `OWNLIGHT_*` settings | `MODEL_DECK_*`. If both are set they must match, or the server refuses to start. |
-| `/bridge/ownlight/*`, `/ownlight/models`, `/ownlight/cli` | `/bridge/model-deck/*`, `/model-deck/models`, `/model-deck/cli`. The old addresses stay, because released Ownlight apps use them. |
+| `/bridge/ownlight/*`, `/ownlight/models`, `/ownlight/machines`, `/ownlight/cli` | `/bridge/model-deck/*`, `/model-deck/models`, `/model-deck/machines`, `/model-deck/cli`. The old addresses stay, because released Ownlight apps use them. |
 | `python -m ownlight_server` | `python -m model_deck_server` |
 | `python -m ownlight_orchestrator` | `python -m model_deck_orchestrator` |
 | `~/.config/ownlight/server.env` | `~/.config/model-deck/server.env`, with the old path kept as a link for the Ownlight app |

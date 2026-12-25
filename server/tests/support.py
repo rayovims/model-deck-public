@@ -109,6 +109,7 @@ import httpx
 from cryptography.fernet import Fernet
 
 from model_deck_server import config, fleet, fleetview, server as s
+from model_deck_server.state import DeckStore
 from model_deck_server.store import Store, Conflict
 
 # Tests never read the host's real memory or processes. REAL keeps the real readers for the tests of their parsing.
@@ -212,6 +213,24 @@ def configure(root, machines=None, groups=None, catalog=None, resident=False, he
 
 _initial = tempfile.mkdtemp()
 configure(_initial)
+
+
+# A deck store leaves a request's records to a thread, which may still be writing them when a test removes its folder.
+STORES = weakref.WeakSet()
+_store_init, _folder_cleanup = DeckStore.__init__, tempfile.TemporaryDirectory.cleanup
+
+
+def _recording_store_init(self, *args, **kwargs):
+    _store_init(self, *args, **kwargs)
+    STORES.add(self)
+
+
+def _settled_cleanup(self):
+    for store in list(STORES): store.flush()
+    _folder_cleanup(self)
+
+
+DeckStore.__init__, tempfile.TemporaryDirectory.cleanup = _recording_store_init, _settled_cleanup
 
 
 async def read_fleet():

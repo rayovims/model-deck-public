@@ -10,13 +10,18 @@ import {
   formatLabel,
   laneFor,
   laneHeld,
+  laneLabel,
+  loadShare,
   machineLabel,
   modelMachine,
   modelMachineIds,
   modelTitle,
+  placeNames,
+  reloadCost,
   type Fleet,
   type FleetMachine,
 } from '@/lib/machines';
+import { averageRate } from '@/lib/live-metrics';
 import { Box, Gauge, Search, Settings2, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -109,11 +114,9 @@ function rowTitle(model: Model, known: Fleet) {
   const title = readable(modelTitle(model, known));
   const suffix = /^(.*\S)\s+\(([^()]+)\)$/.exec(title);
   if (!suffix) return title;
-  const stated = [
-    modelMachine(model, known),
-    engineLabel(model.engine),
-    ...(model.nodes > 1 ? ['Dual DGX Spark', 'Both Sparks'] : []),
-  ].map((fact) => fact.toLowerCase());
+  const stated = [engineLabel(model.engine), ...placeNames(model, known)].map(
+    (fact) => fact.toLowerCase(),
+  );
   const kept = suffix[2]
     .split(',')
     .map((part) => part.trim())
@@ -281,7 +284,7 @@ export function Library({
   ).length;
   function stageOf(m: Model): ModelStage {
     if (state.loading?.model === m.id)
-      return { loading: state.loading.fraction };
+      return { loading: loadShare(state.loading) };
     if (!state.running.includes(m.id)) return 'onDisk';
     return state.runtime?.some(
       (counters) => counters.model === m.id && counters.requestsProcessing > 0,
@@ -314,9 +317,11 @@ export function Library({
     const ids = modelMachineIds(m, known);
     if (grouping === 'stage') return modelMachine(m, known);
     const group = known.groups.find((g) => g.members.includes(ids[0]));
-    return group && ids.length < group.members.length
-      ? modelMachine(m, known) + ' only'
-      : '';
+    if (!group || ids.length === group.members.length) return '';
+    return (
+      modelMachine(m, known) +
+      (ids.length < group.members.length ? ' only' : '')
+    );
   }
   const groups: Group[] =
     grouping === 'stage'
@@ -373,20 +378,10 @@ export function Library({
               };
             }),
         ].filter((g) => g.rows.length);
-  function laneName(lane: Lane) {
-    const group = known.groups.find(
-      (g) =>
-        g.members.length === lane.machines.length &&
-        g.members.every((id) => lane.machines.includes(id)),
-    );
-    return group
-      ? group.label
-      : listed(lane.machines.map((id) => machineLabel(id, known)));
-  }
   function heldReason(lane: Lane, model: string | null) {
     const reason = HELD_REASONS[lane.operation || ''];
     return (
-      laneName(lane) +
+      laneLabel(lane, known) +
       ' ' +
       (reason
         ? reason[model !== null && lane.model === model ? 0 : 1]
@@ -398,13 +393,13 @@ export function Library({
   function rowNote(m: Model) {
     const loading = state.loading;
     if (loading?.model === m.id) {
-      const share = Number.isFinite(loading.fraction)
-        ? `, about ${Math.round(Math.min(1, Math.max(0, loading.fraction)) * 100)}%`
-        : '';
+      const share = loadShare(loading);
       return (
         'Loading' +
-        share +
-        (loading.source === 'time'
+        (share === null
+          ? ''
+          : `, about ${Math.round(Math.min(1, Math.max(0, share)) * 100)}%`) +
+        (share !== null && loading.source === 'time'
           ? ', estimated from its typical load time'
           : '')
       );
@@ -509,13 +504,19 @@ export function Library({
     });
   }
   function removeProfile(m: Model) {
+    const cost = reloadCost(state, modelMachineIds(m, known)[0], known, [m.id]);
     confirm({
       title: 'Remove this runtime profile?',
-      description: 'The downloaded model files will stay in your library.',
-      label: 'Remove profile',
+      description:
+        'The downloaded model files will stay in your library.' +
+        (cost ? ' ' + cost.text : ''),
+      label: cost ? `Unload ${cost.count} and remove` : 'Remove profile',
       cancel: 'Keep profile',
       action: async () => {
-        await control('remove-profile', { model: m.id });
+        await control('remove-profile', {
+          model: m.id,
+          ...(cost ? { unloads: cost.unloads } : {}),
+        });
         setSelected((current) => (current === m.id ? null : current));
       },
     });
@@ -600,6 +601,7 @@ export function Library({
         ...(tuning?.settings.loadFormat
           ? { loadFormat: tuning.settings.loadFormat }
           : {}),
+        ...(createCost ? { unloads: createCost.unloads } : {}),
       });
       tuneRun.current += 1;
       setArtifact(null);
@@ -618,7 +620,11 @@ export function Library({
   }
   function actionButtons(m: Model, size: 'sm' | 'default') {
     const running = state.running.includes(m.id);
-    const blocked = state.locked || held(m);
+    // Its runtime is up and its load waits only for the first answer. An unload ends that wait.
+    const unanswered =
+      state.loading?.model === m.id &&
+      state.runningModels?.some((r) => r.model === m.id && r.state === 'ready');
+    const blocked = state.locked || (held(m) && !unanswered);
     return (
       <>
         <Button
@@ -779,7 +785,6 @@ export function Library({
     const note = rowNote(m);
     const mine = traces.filter((t) => t.model === m.id);
     const finished = mine.filter((t) => t.status === 'completed');
-    const generation = average(finished.map((t) => t.decodeTps));
     const firstToken = average(finished.map((t) => t.ttftMs));
     const blocked = state.locked || held(m);
     const effort =
@@ -833,6 +838,14 @@ export function Library({
               <InstrumentRow
                 title="Typical load time"
                 value={typical ? loadDuration(typical) : '—'}
+              />
+              <InstrumentRow
+                title="Average prefill"
+                value={rate(m.averagePrefillTps)}
+              />
+              <InstrumentRow
+                title="Average generation"
+                value={rate(m.averageDecodeTps)}
               />
               <InstrumentRow title="Capabilities" value={capabilityWords(m)} />
             </div>
@@ -899,8 +912,12 @@ export function Library({
                 value={mine.length.toLocaleString('en-US')}
               />
               <InstrumentRow
+                title="Average prefill"
+                value={rate(averageRate(finished, 'prefill'))}
+              />
+              <InstrumentRow
                 title="Average generation"
-                value={rate(generation)}
+                value={rate(averageRate(finished, 'decode'))}
               />
               <InstrumentRow
                 title="Average first token"
@@ -935,6 +952,8 @@ export function Library({
   }
   const paneStatusLine = chosen ? paneStatus(chosen) : '';
   const paneNote = chosen ? rowNote(chosen) : null;
+  const createMachine = artifact && profileMachineId(artifact);
+  const createCost = createMachine && reloadCost(state, createMachine, known);
   const tuneOnSparks = !!artifact && profileMachineId(artifact) === 'head';
   const headPair = known.groups.find((g) => g.members.includes('head'));
   const tuneOnMac =
@@ -954,6 +973,14 @@ export function Library({
           model={settingsTarget}
           known={known}
           locked={state.locked || held(settingsTarget)}
+          cost={reloadCost(
+            state,
+            modelMachineIds(settingsTarget, known)[0],
+            known,
+            settingsTarget.capabilities?.contextMode === 'clone'
+              ? []
+              : [settingsTarget.id],
+          )}
           close={() => setSettingsModel(null)}
           refresh={refresh}
           notify={notify}
@@ -1401,6 +1428,7 @@ export function Library({
                 </>
               )}
             </section>
+            {createCost && <p className="helper">{createCost.text}</p>}
             {createError && <ErrorBox message={createError} />}
             <div className="dialog-actions">
               <Button
@@ -1409,7 +1437,11 @@ export function Library({
                   busy || state.locked || (!!artifact && profileHeld(artifact))
                 }
               >
-                {busy ? 'Creating…' : 'Create profile'}
+                {busy
+                  ? 'Creating…'
+                  : createCost
+                    ? `Unload ${createCost.count} and create profile`
+                    : 'Create profile'}
               </Button>
             </div>
           </form>

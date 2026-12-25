@@ -118,7 +118,8 @@ rest until a sequence frees. llama.cpp profiles launch with `-np N -kvu
 
 With resident models on, models stay loaded after use and several can coexist
 when memory permits. When a new load needs memory, a dialog asks which loaded
-models may be unloaded. Nothing is selected by default, and Cancel keeps the
+models may be unloaded and names the fewest that would make enough room.
+Nothing is selected by default, and Cancel keeps the
 loaded models and any unsent chat draft; the server never falls back to
 unloading a model you did not choose. Unload targets one model. A server
 restart keeps resident models loaded; a profile change reloads its own
@@ -185,7 +186,10 @@ this each time you add a model or change its runtime:
 
 1. Choose a runtime that supports `return_progress` on
    `/v1/chat/completions`. llama.cpp and NInfer do, as does oMLX from 0.8.4.
-2. Load the model, then run this on the head from the `server` folder:
+   Model Deck can also read dgpp, and SGLang started with `--enable-metrics`,
+   beside the reply.
+2. Load the model, then run this on the head from the `server` folder, with the
+   server's `MODEL_DECK_API_KEY` in the environment:
 
    ```sh
    .venv/bin/python -m model_deck_server.check_progress --gateway http://192.0.2.10:9292
@@ -194,13 +198,17 @@ this each time you add a model or change its runtime:
    It sends each loaded model one long made-up prompt and prints `ok` when
    readings arrive partway through it. It never loads or unloads a model.
 3. On `FAIL`, update the runtime or fix its launcher before you keep the model.
-   A runtime has to send a `prompt_progress` object with whole-number `total`,
-   `cache` and `processed` counts and a `time_ms` figure, before the first word
-   of the reply. `processed` includes the cached part.
+   A runtime that streams progress sends a `prompt_progress` object with
+   whole-number `total`, `cache` and `processed` counts and a `time_ms` figure,
+   before the first word of the reply. `processed` includes the cached part.
 
-There is nothing to switch on per model. Stock vLLM sends no progress of its
-own, so Model Deck estimates it from vLLM's counters for the web client when one
-request is running. SGLang reports neither, so Ownlight shows elapsed time.
+There is nothing to switch on in Model Deck. What it reads beside the reply goes
+into the request's trace, where Ownlight finds it: exact counts from dgpp and
+SGLang while no other request of that model is reading its prompt, and an
+estimate from vLLM's counters while one request is running. The exact counts
+also go into the stream, as if the runtime had sent them, for Messages and
+Responses clients and for a Chat Completions client that asks. A runtime that
+publishes none of these shows elapsed time only.
 
 Requests belong to durable sessions: Start new session begins counting from
 zero, and the Requests heading summarises the chosen session. Request payload

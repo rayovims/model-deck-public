@@ -7,23 +7,31 @@ memory, and deleting a chat overwrites its row (secure_delete) and empties the
 write-ahead log. Chats count only in the usage ledger, whose rows are hourly sums
 per model and app with nothing that names a chat.
 """
+import asyncio
 import codecs
 import itertools
 import json
+import logging
 import math
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from .insights import Capture, api_name
+from .prefill import reported_timings
 from .sessions import SessionStore
-from .store import state_errors, warn_if_empty
+from .store import StateError, state_errors, warn_if_empty
+
+log = logging.getLogger("model-deck")
 
 TABLES = ("downloads", "artifacts", "requests", "request_details", "chats", "profiles", "settings", "image_jobs", "voices", "voice_scripts",
           "operations")
 # Small tables every poll reads and few operations write: served from memory until a write. Chats and the request
 # history are never held this way.
 CACHED = ("downloads", "artifacts", "profiles", "settings", "image_jobs")
+# Written several times a second for every reply, by a thread (later).
+HISTORY = ("requests", "request_details")
 # A table or summary read from memory is read again after this long even without a write from this process.
 CACHE_SECONDS = 30
 WRITES = (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE)
@@ -71,6 +79,7 @@ class DeckStore(SessionStore):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.key = str(self.path.resolve())
         self.tables, self.memos = {}, {}
+        self.waiting, self.adding, self.writing = {}, threading.Lock(), threading.Lock()
         warn_if_empty(self.path)
         with self.connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -89,8 +98,37 @@ class DeckStore(SessionStore):
             self.init_sessions(db)
         self.path.chmod(0o600)
 
+    def later(self, key, write):
+        """Has a thread call write(db). A commit makes the disk write everything out five times, and while a model loads
+        from that disk each took long enough to stop every reply. Of the writes waiting under one key only the newest is made."""
+        with self.adding:
+            idle, self.waiting[key] = not self.waiting, write
+        try:
+            if idle: asyncio.get_running_loop().run_in_executor(None, self.flush)
+        except RuntimeError:  # No loop runs here, or it has stopped taking work.
+            self.flush()
+
+    def flush(self):
+        """Makes the waiting writes, or waits until another thread has."""
+        with self.writing:
+            with self.adding:
+                writes, self.waiting = self.waiting, {}
+            if not writes: return
+            try:
+                with self.opened() as db:
+                    for write in writes.values(): write(db)
+            except StateError as exc:
+                log.warning("Requests are missing from the history. %s", exc)
+
     @contextmanager
-    def connect(self):
+    def connect(self, table=None):
+        """opened(), once the history's waiting writes are made, so nothing reads or deletes an older state of it. An
+        operation on one other table has no need to wait for them."""
+        if table is None or table in HISTORY: self.flush()
+        with self.opened() as db: yield db
+
+    @contextmanager
+    def opened(self):
         """One connection for one operation. The tables it inserts into, updates or deletes from are noted once it
         has committed, so what is read from memory is read again (wrote)."""
         with state_errors(self.path):
@@ -119,6 +157,7 @@ class DeckStore(SessionStore):
 
     def version(self, *tables):
         """Changes whenever any of tables is written through any store on this file in this process."""
+        if any(table in HISTORY for table in tables): self.flush()
         return tuple(_WRITTEN.get((self.key, table), 0) for table in tables)
 
     def memo(self, name, tables, build):
@@ -135,22 +174,26 @@ class DeckStore(SessionStore):
     def table(self, table):
         """Every row of a small table as stored: id -> (value text, updated)."""
         def read():
-            with self.connect() as db:
+            with self.connect(table) as db:
                 return {ident: (value, updated) for ident, value, updated in db.execute(f"SELECT id, value, updated FROM {table}")}
         return self.memo("table:" + table, (table,), read)
 
-    def put(self, table, ident, value):
+    def put(self, table, ident, value, later=False):
         assert table in TABLES
-        with self.connect() as db:
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+        def write(db):
             db.execute(f"INSERT INTO {table} VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value,updated=excluded.updated",
-                       (ident, json.dumps(value, ensure_ascii=False, allow_nan=False), time.time()))
+                       (ident, text, time.time()))
+        if later: return self.later((table, ident), write)
+        with self.connect(table) as db: write(db)
 
     def get(self, table, ident):
         assert table in TABLES
         if table in CACHED:
             row = self.table(table).get(ident)
             return json.loads(row[0]) if row else None
-        with self.connect() as db:
+        with self.connect(table) as db:
             row = db.execute(f"SELECT value FROM {table} WHERE id=?", (ident,)).fetchone()
         return json.loads(row[0]) if row else None
 
@@ -160,7 +203,7 @@ class DeckStore(SessionStore):
             rows = sorted(((updated, value) for value, updated in self.table(table).values() if updated > since),
                           key=lambda row: row[0], reverse=True)[:limit]
             return [json.loads(value) for _, value in rows]
-        with self.connect() as db:
+        with self.connect(table) as db:
             rows = db.execute(f"SELECT value FROM {table} WHERE updated>? ORDER BY updated DESC LIMIT ?", (since, limit)).fetchall()
         return [json.loads(row[0]) for row in rows]
 
@@ -179,7 +222,7 @@ class DeckStore(SessionStore):
 
     def delete(self, table, ident=None):
         assert table in TABLES
-        with self.connect() as db:
+        with self.connect(table) as db:
             if ident is None:
                 db.execute(f"DELETE FROM {table}")
             else:
@@ -219,13 +262,15 @@ class DeckStore(SessionStore):
         self.truncate_log()
 
     def prune(self):
+        """Forgets the details of requests that are three days old or no longer among the last 500. It reads first: a write
+        locks the others out, and finding them takes half a second on a disk that a model is loading from."""
         with self.connect() as db:
-            db.execute("DELETE FROM request_details WHERE updated<? OR id NOT IN (SELECT id FROM requests ORDER BY updated DESC LIMIT 500)",
-                       (time.time() - 72 * 3600,))
+            gone = db.execute("SELECT id FROM request_details WHERE updated<? OR id NOT IN (SELECT id FROM requests ORDER BY updated DESC LIMIT 500)",
+                              (time.time() - 72 * 3600,)).fetchall()
+            if gone: db.executemany("DELETE FROM request_details WHERE id=?", gone)
 
     def add_usage(self, row, client):
-        with self.connect() as db:
-            add_usage(db, row, client)
+        self.later(("usage", row["id"]), lambda db: add_usage(db, row, client))
 
     def backfill_usage(self):
         """Once per state file: the usage ledger starts from the request history already kept. Apps were not told
@@ -244,6 +289,16 @@ class DeckStore(SessionStore):
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute("""SELECT u.*, r.decode_tokens, r.decode_ms, r.prefill_tokens, r.prefill_ms
                 FROM usage u LEFT JOIN usage_rates r USING(hour, model, client)""")]
+
+    def average_rates(self):
+        """Each model's measured speeds over the whole ledger, tokens over time, without those never measured."""
+        def read():
+            with self.connect() as db:
+                return {model: {**({"averagePrefillTps": prefill * 1000 / prefill_ms} if prefill_ms else {}),
+                                **({"averageDecodeTps": decode * 1000 / decode_ms} if decode_ms else {})}
+                        for model, prefill, prefill_ms, decode, decode_ms in db.execute(
+                            "SELECT model, SUM(prefill_tokens), SUM(prefill_ms), SUM(decode_tokens), SUM(decode_ms) FROM usage_rates GROUP BY model")}
+        return self.memo("average_rates", ("usage_rates",), read)
 
     def add_energy(self, hour, machine, joules, seconds):
         with self.connect() as db:
@@ -277,6 +332,14 @@ def prompt_rate(tokens, ms):
     if number(tokens) and number(ms) and tokens >= PREFILL_TOKENS and ms >= PREFILL_MS:
         rate = tokens * 1000 / ms
         return rate if rate <= 1e6 else None
+    return None
+
+
+def prompt_rate_floor(tokens, ms):
+    """What a prompt too short for a rate still shows. The time to start is spread over few tokens, so the runtime reads
+    at least this fast."""
+    if number(tokens) and number(ms) and 0 < tokens < PREFILL_TOKENS and ms >= 1:
+        return tokens * 1000 / ms
     return None
 
 
@@ -333,7 +396,7 @@ class Trace:
         self.data = dict(id=ident, model=model, source=source, status="queued" if queued else "loading" if cold else "processing",
                          startedAt=t, updatedAt=t, completedAt=None, cold=cold,
                          promptTokens=None, completionTokens=None, ttftMs=None, decodeTps=None,
-                         promptTps=None, promptProgress=None, finishReason=None, error=None,
+                         promptTps=None, promptTpsAtLeast=None, promptProgress=None, finishReason=None, error=None,
                          phaseStartedAt=t, processingStartedAt=None, generatedChunks=0,
                          responseBytes=0, round=0, detailsAvailable=False,
                          queuedAt=t if queued else None, admittedAt=None if queued else t, queuedMs=None,
@@ -361,6 +424,7 @@ class Trace:
         self.round_burst_last = None  # the last of them at this time.
         self.round_tools = False
         self.round_timed = False  # The runtime reports this round's decode timing itself.
+        self.brief = None  # The tokens after the first and their seconds, of a round that is too short for a rate.
         self.runtime_ttft = None  # TensorFold's own first-token time for the round, from arrival at the engine.
         self.runtime_decode = None  # Seconds the runtime says the round's tokens after the first took.
         self.runtime_tps = None
@@ -379,8 +443,8 @@ class Trace:
         self.data["updatedAt"] = t
         if self.recorded and (force or t - self.saved >= 0.3):
             if self.capture and self.capture.rounds:
-                self.store.put('request_details', self.data['id'], {'sealed': self.seal(self.capture.public())})
-            self.store.put('requests', self.data['id'], self.data)
+                self.store.put('request_details', self.data['id'], {'sealed': self.seal(self.capture.public())}, later=True)
+            self.store.put('requests', self.data['id'], self.data, later=True)
             self.saved = t
 
     def round_totals(self):
@@ -403,6 +467,11 @@ class Trace:
             if number(tokens) and number(value) and value > 0:
                 totals[prefix + 'TokenSum'] += tokens
                 totals[prefix + 'MsSum'] += tokens * 1000 / value
+        # One too short for a rate counts too. Of six tokens at 50 tok/s only those that something held up last DECODE_SECONDS,
+        # and the average would be of them alone.
+        if self.brief and not self.round_timed:
+            totals['decodeTokenSum'] += self.brief[0]
+            totals['decodeMsSum'] += self.brief[1] * 1000
         return totals
 
     def admit(self, cold):
@@ -427,19 +496,21 @@ class Trace:
         return not (self.terminal or self.round_first is not None or self.data['promptProgressSource'] == 'stream'
                     or self.data['status'] not in ('loading', 'processing'))
 
-    def measured_prefill(self, total, processed, cache, time_ms):
-        """Prompt progress the server measured from the runtime's scheduler counters.
+    def measured_prefill(self, total, processed, cache, time_ms, source='counters'):
+        """Prompt progress read beside the stream: ``runtime`` for a runtime's own exact counts, ``counters`` for an
+        estimate from its scheduler counters.
 
-        vLLM sends no progress events, so this never reaches the capture: the
+        Neither is in the stream, so this never reaches the capture: the
         request inspector keeps showing only what the runtime actually sent.
         """
         if not self.estimating():
             return
         self.data['promptProgress'] = {'total': total, 'processed': processed, 'cache': cache, 'time_ms': time_ms}
-        self.data['promptProgressSource'] = 'counters'
+        self.data['promptProgressSource'] = source
         self.data['promptTokens'] = total
         self.data['cacheTokens'] = cache
         self.prefill(processed - cache, time_ms)
+        if source == 'counters': self.data['promptTpsAtLeast'] = None  # An estimate bounds nothing.
         self.phase('processing')
 
     def prefill_size(self, total, cache):
@@ -481,6 +552,7 @@ class Trace:
         self.round_burst_last = None
         self.round_tools = False
         self.round_timed = False
+        self.brief = None
         self.runtime_ttft = None
         self.runtime_decode = None
         self.runtime_tps = None
@@ -493,7 +565,7 @@ class Trace:
                          stream=bool(payload.get('stream', path in ('/api/chat', '/api/generate'))),
                          round=self.data['round'] + 1, httpStatus=None, promptProgress=None,
                          promptProgressSource=None,
-                         promptTokens=None, completionTokens=None, promptTps=None, decodeTps=None,
+                         promptTokens=None, completionTokens=None, promptTps=None, promptTpsAtLeast=None, decodeTps=None,
                          cacheTokens=None, contextUsed=None, decodeTpsEstimated=False, promptMs=None,
                          decodeTokens=None, prefillTokens=None,
                          status='loading' if loading else 'processing', phaseStartedAt=time.time(),
@@ -579,8 +651,8 @@ class Trace:
             self.data["completionTokens"] = value["eval_count"]
         if number(value.get("prompt_eval_count")):
             self.data["promptTokens"] = value["prompt_eval_count"]
-        timings = value.get("timings")
-        if isinstance(timings, dict):
+        timings = reported_timings(value)
+        if timings is not None:
             if number(timings.get("predicted_n")): self.data["completionTokens"] = timings["predicted_n"]
             if number(timings.get("cache_n")): self.data["cacheTokens"] = timings["cache_n"]
             if number(timings.get("prompt_n")) and self.data["promptProgress"] is None:
@@ -624,11 +696,13 @@ class Trace:
         if not self.round_timed and self.first_in_round is not None:
             # Live rate: exact once a token count exists, otherwise from the generated text and labelled as an estimate.
             span = self.last_in_round - self.first_in_round
+            self.brief = None
             if self.round_chunks < DECODE_EVENTS:
                 self.decode(0, 0)
             elif tokens is not None:
                 timed = tokens - (self.round_first_count or self.first_share(tokens))
                 self.decode(timed if timed >= 1 else 0, span)
+                if self.data['decodeTps'] is None and 1 <= timed <= LUMP_TPS * span: self.brief = timed, span
             else:
                 rate = tokens_per_byte(self.data["model"])
                 self.decode((self.round_bytes - self.round_first_bytes) * rate, span, estimated=True)
@@ -695,9 +769,11 @@ class Trace:
                          decodeTokens=tokens if rate is not None and not estimated else None)
 
     def prefill(self, tokens, ms):
-        """The round's prompt rate from uncached tokens over the milliseconds they took."""
+        """The round's prompt rate from uncached tokens over the milliseconds they took, or its lower bound, which no
+        average and no ledger counts."""
         rate = prompt_rate(tokens, ms)
-        self.data.update(promptTps=rate, prefillTokens=tokens if rate is not None else None)
+        self.data.update(promptTps=rate, promptTpsAtLeast=None if rate is not None else prompt_rate_floor(tokens, ms),
+                         prefillTokens=tokens if rate is not None else None)
 
     def feed(self, block):
         self.data['responseBytes'] += len(block)

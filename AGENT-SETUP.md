@@ -80,7 +80,7 @@ machines are optional.
   the graphics memory `nvidia-smi` reports, added up over every card, instead of
   system memory. That accounting has tests but little real use, so start with a
   model well under the card's size and tell the owner so.
-- A partner must be a second DGX Spark. Model Deck does not ship the launchers
+- A partner must be a DGX Spark. Model Deck does not ship the launchers
   that split one model across two Sparks; those are owner-supplied scripts
   named in the catalog (section 7).
 - Standalone machines have been run as one Mac Studio M3 Ultra and one Windows
@@ -410,6 +410,9 @@ Connecting the two Sparks for a two-node runtime (their direct network link,
 container images, the launcher itself) is outside Model Deck; follow the
 runtime’s own two-Spark instructions and register the result as in section 7.
 
+A third or fourth Spark is another `partner` entry, prepared the same way and
+left out of `groups`, which holds exactly the head and one partner.
+
 ### 6.2 Mac Studio
 
 On the Mac, signed in as the login Model Deck will use:
@@ -445,7 +448,7 @@ From the head, copy the helpers and the llama-swap files:
 
 ```sh
 cd ~/src/model-deck/server
-scp helpers/deck_mac.py helpers/mac_memory.py helpers/deck_transfer.py owner@192.0.2.21:model-deck/
+scp helpers/deck_mac.py helpers/mac_memory.py helpers/mac_gpu.py helpers/deck_transfer.py owner@192.0.2.21:model-deck/
 scp deploy/mac/llama-swap.yaml owner@192.0.2.21:llama-swap/config.yaml
 scp deploy/mac/dev.model-deck.llama-swap.plist owner@192.0.2.21:Library/LaunchAgents/
 ```
@@ -476,7 +479,8 @@ Check the helper from the head:
 ssh -oBatchMode=yes owner@192.0.2.21 /Users/owner/mlx-env/bin/python3 model-deck/deck_mac.py telemetry
 ```
 
-Expected: one line of JSON with the Mac’s memory readings. Configuration:
+Expected: one line of JSON with the Mac’s memory and its GPU’s power, use and
+temperature. Configuration:
 
 ```json
 {
@@ -749,7 +753,9 @@ Add a catalog entry when you hand-write a llama-swap entry, typically a
 custom launcher such as a two-Spark runtime:
 
 1. Add the model to `~/llama-swap/config.yaml` on the head, with `cmd`,
-   `cmdStop` if it needs one, `checkEndpoint` and `ttl: 0`.
+   `cmdStop` if it needs one, `checkEndpoint` and `ttl: 0`. The check has to
+   fail until the model can answer, as `/health` does in most runtimes: some
+   list `/v1/models` while they still read the weights.
 2. Add the same id under `models` in `catalog.json`:
 
    ```json
@@ -761,7 +767,9 @@ custom launcher such as a two-Spark runtime:
    }
    ```
 
-   `profile` is what clients see. `nodes: 2` makes it a Spark-pair model.
+   `profile` is what clients see. `nodes` is how many DGX Sparks it runs
+   across, the head first, then its partner in the pair, then the further
+   partners in the order of `machines`; `memoryGiB` is what it needs on each.
    `engine`, `effortLevels`, `thinking`, `thinkingKey`, `reasoning`, `tools`,
    `vision`, `contextEditable` and `memoryReserveGiB` describe what the runtime
    and template accept; `storage` protects the files a custom launcher uses
@@ -1002,7 +1010,7 @@ Then check that the loaded models report prefill progress, which Ownlight needs
 for its prompt percentage and speed. Repeat this for every model you add:
 
 ```sh
-cd ~/src/model-deck/server && .venv/bin/python -m model_deck_server.check_progress --gateway http://192.0.2.10:9292
+cd ~/src/model-deck/server && (set -a; . ~/.config/model-deck/server.env; .venv/bin/python -m model_deck_server.check_progress --gateway http://192.0.2.10:9292)
 ```
 
 Expected: `ok` for each model. The README explains a `FAIL` under

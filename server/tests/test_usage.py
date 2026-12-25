@@ -1,5 +1,6 @@
 import json
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
@@ -110,6 +111,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([d['date'] for d in result['days']], ['2026-10-11', '2026-10-12'])
         self.assertEqual(result['days'][0]['outputTokens'], 100)
 
+    def test_a_long_ledger_is_read_a_fixed_number_of_times(self):
+        """Each day of the series went through every hour ever counted: a year took seconds."""
+        reads = []
+        class Counted(dict):
+            def __getitem__(self, key):
+                if key in ('hour', 'model', 'requests'): reads.append(key)
+                return super().__getitem__(key)
+        def cost(days):
+            reads.clear()
+            rows = [Counted(row(1_790_000_000 // 3600 * 3600 - n * 86400, requests=1, output=2)) for n in range(days)]
+            result = usage.report(rows, [], settings(since=datetime.fromtimestamp(rows[-1]['hour'], NEW_YORK).date().isoformat()), {}, {}, 1_790_000_000)
+            self.assertEqual((sum(d['requests'] for d in result['days']), result['periods']['all']['outputTokens']), (days, 2 * days))
+            return len(reads) / days
+        self.assertAlmostEqual(cost(300), cost(30), delta=1)
+
     def test_an_hour_kept_before_the_ledger_summed_tokens_and_time_carries_no_rate(self):
         # 99 replies at 45 tok/s and one 2.8 million tok/s lump: their mean, 28,528, is no decode rate.
         old = row(int(at('2026-10-11T10:00')) // 3600 * 3600, requests=100, output=39_783,
@@ -200,6 +216,14 @@ class UsageApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kept['settings']['cloudModels'], {GLM: 'z-ai/glm-5.3-flash'})
         self.assertEqual(kept['priceError'], 'OpenRouter has no model z-ai/nope. Use the id from its page on openrouter.ai, such as z-ai/glm-5.3-flash.')
 
+    async def test_the_report_is_added_up_beside_the_event_loop(self):
+        """Every running answer stood still while the open page's figures were added up, every five seconds."""
+        done_by, report = [], usage.report
+        with patch.object(usage, 'report', lambda *args: done_by.append(threading.current_thread()) or report(*args)):
+            self.assertEqual((await self.client.get('/bridge/model-deck/usage')).status_code, 200)
+        self.assertNotIn(threading.current_thread(), done_by)
+        self.assertEqual(len(done_by), 1)
+
     async def test_a_chat_reply_shows_up_in_todays_usage(self):
         self.parts = support.sse({'choices': [{'delta': {'content': 'OK'}, 'finish_reason': 'stop'}],
                                   'usage': {'prompt_tokens': 120, 'completion_tokens': 8, 'prompt_tokens_details': {'cached_tokens': 100}}},
@@ -224,6 +248,35 @@ class UsageApiTests(unittest.IsolatedAsyncioTestCase):
                 await self.deck.sample_power()
         [row] = self.deck.db.energy_rows()
         self.assertEqual((row['joules'], row['seconds']), (60 * 15 + 60 * 10, 25))
+
+    async def test_every_machine_that_reports_its_power_counts_with_its_own_clock(self):
+        """The Macs and PCs are read apart from the Sparks, and each at its own moment."""
+        fleet = support.fleet.Fleet([support.HEAD, support.PARTNER, support.MAC, support.PC], [support.PAIR], 'test')
+        mac, pc = (m['id'] for m in fleet.standalone)
+        asked = []
+        def probe(ident):
+            asked.append(ident)
+            return s.RT.standalone[ident]
+        async def telemetry():
+            return s.RT.machines
+        def stand(sparks_at, mac_at, mac_watts):
+            s.RT.machines_at = sparks_at
+            s.RT.machines = [{'id': 'head', 'name': 'Spark 1', 'online': True, 'powerWatts': 50.0}]
+            s.RT.standalone = {mac: {'reading': {'online': True, 'powerWatts': mac_watts}, 'at': mac_at, 'due': 0, 'task': None},
+                               pc: {'reading': {'online': False}, 'at': mac_at, 'due': 0, 'task': None}}
+        with patch.object(s, 'FLEET', fleet), patch.object(s, 'telemetry', telemetry), patch.object(s, 'schedule_standalone_probe', probe):
+            now = time.time()
+            stand(now - 30, now - 24, 100.0)
+            await self.deck.sample_power()
+            stand(now - 15, now - 4, 200.0)
+            await self.deck.sample_power()
+            drawing = (await self.deck.usage_report())['wattsNow']
+            stand(now, now - 4, 200.0)  # The Mac's next reading is not there yet: nothing is counted twice.
+            await self.deck.sample_power()
+        drawn = {r['machine']: (round(r['joules']), round(r['seconds'])) for r in self.deck.db.energy_rows()}
+        self.assertEqual(drawn, {'head': (50 * 30, 30), mac: (150 * 20, 20)})
+        self.assertEqual(drawing, 250.0)
+        self.assertEqual(asked, [mac] * 3)  # Counting energy never knocks at a machine that sleeps.
 
 
 if __name__ == '__main__':

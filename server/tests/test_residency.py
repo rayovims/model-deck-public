@@ -9,8 +9,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import support
 from support import s, Conflict
+from test_hangup import Client
 from model_deck_server.deck import Deck
-from model_deck_server.residency import MemoryChoice, memory_reserve
+from model_deck_server.residency import MemoryChoice, make_room, memory_reserve
 
 
 class ResidencyTests(unittest.IsolatedAsyncioTestCase):
@@ -81,10 +82,18 @@ class ResidencyTests(unittest.IsolatedAsyncioTestCase):
                                               'Unload it on the DGX Spark pair, then retry.$'):
             await self.load('c')
 
+    async def test_a_suggestion_counts_with_the_figures_and_not_with_what_is_shown(self):
+        """48.04 GiB make room for 48.02, though both show as 48.0 and the shown one is not enough."""
+        self.costs.update(a=40.04, c=84.98)
+        self.loaded = {'a': 48.04, 'b': 28}
+        with self.assertRaises(MemoryChoice) as ask: await self.load('c')
+        plan = ask.exception.memory_choice
+        self.assertEqual((plan['suggested'], [m['estimatedGiB'] for m in plan['models']]), (['a'], [48.0, 28]))
+
     async def test_a_choice_that_leaves_the_partner_short_names_it(self):
         self.worker_external = 30
         with self.assertRaises(MemoryChoice) as ask: await self.load('dual')
-        with self.assertRaisesRegex(Conflict, r'^Spark 2 still needs 27\.0 GiB\. Pick a model that runs on both Sparks\.$'):
+        with self.assertRaisesRegex(Conflict, r'^Spark 2 still needs 27\.0 GiB\. Also choose a model that runs there\.$'):
             await self.deck.prepare_resident('dual', 'owned', {'token': ask.exception.memory_choice['token'], 'models': ['a']})
         self.assertEqual(set(self.loaded), {'a', 'b'})
 
@@ -94,6 +103,29 @@ class ResidencyTests(unittest.IsolatedAsyncioTestCase):
         await self.deck.prepare_resident('c', 'owned', {'token': ask.exception.memory_choice['token'], 'models': ['small']})
         with self.assertRaisesRegex(Conflict, r'^The selected models did not free enough memory \(Spark 1 still needs 17\.0 GiB\)\.'):
             await self.load('c')
+
+    async def test_a_model_unloaded_while_another_ones_counters_are_read_stays_unloaded(self):
+        """llama-swap's /upstream starts a model that is not running. The first model's answer takes long enough for a
+        person's unload of the second to finish."""
+        for model in ('a', 'b'):
+            self.deck.db.put('profiles', model, {'id': model, 'engine': 'llama.cpp', 'machine': 'head', 'profile': {'context': 4096}})
+        served, asked = s.RT.http._transport.handler, []
+        async def upstream(req):
+            reply = await served(req)
+            if req.url.path.startswith('/upstream/'):
+                asked.append(req.url.path.split('/')[2])
+                if len(asked) == 1: self.loaded.pop('b' if asked == ['a'] else 'a')
+            return reply
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await self.deck.poll_runtime_metrics()
+        self.assertEqual((set(asked), set(self.loaded)), ({asked[0]}, {asked[0]}))
+
+    async def test_a_model_being_unloaded_is_not_asked_for_its_counters(self):
+        self.loaded = {'a': 40}
+        self.deck.db.put('profiles', 'a', {'id': 'a', 'engine': 'llama.cpp', 'machine': 'head', 'profile': {'context': 4096}})
+        s.RT.requests['control'] = {'model': 'a', 'deckControl': True}
+        await self.deck.poll_runtime_metrics()
+        self.assertFalse([path for _, path in self.calls if path.startswith('/upstream/')])
 
     async def test_retains_multiple_models_and_warm_request_never_reloads(self):
         await self.load('small')
@@ -120,7 +152,7 @@ class ResidencyTests(unittest.IsolatedAsyncioTestCase):
         await self.deck.prepare_resident('c', 'owned', {'token': ask.exception.memory_choice['token'], 'models': ['b']})
         await self.load('c')
         self.assertEqual(set(self.loaded), {'a', 'c'})
-        self.assertEqual([p for method, p in self.calls if method == 'POST'], ['/api/models/unload/b'])
+        self.assertEqual([p for method, p in self.calls if 'unload' in p], ['/api/models/unload/b'])
         self.assertEqual(s.DB.setting('deck.residency-pending'), '')
 
     async def test_worker_shortage_evicts_worker_resident_not_head_only_model(self):
@@ -144,6 +176,27 @@ class ResidencyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(Conflict): await self.load('small')
         self.assertEqual(set(self.loaded), {'a', 'b'})
         self.assertEqual(s.DB.setting('deck.residency-pending'), '')
+
+    async def test_a_load_right_after_one_that_failed_waits_for_the_memory_it_gives_back(self):
+        self.loaded, self.failure = {}, True
+        with self.assertRaisesRegex(Conflict, 'could not start'): await self.load('small')
+        self.failure, gone, read = False, time.monotonic(), self.deck.resident_memory
+
+        async def late(nodes):
+            held = 60 if time.monotonic() - gone < .8 else 0
+            return [(free - held, total) for free, total in await read(nodes)]
+        with patch.object(self.deck, 'resident_memory', side_effect=late):
+            await self.load('c')
+        self.assertEqual(set(self.loaded), {'c'})
+
+    async def test_memory_another_process_keeps_after_a_failed_load_is_not_waited_for_long(self):
+        self.loaded, self.failure = {}, True
+        with patch('model_deck_server.residency.SETTLE_SECONDS', .6):
+            with self.assertRaises(Conflict): await self.load('small')
+            began = time.monotonic()
+            with patch.object(self.deck, 'resident_memory', AsyncMock(return_value=[(50.0, 121)])):
+                with self.assertRaisesRegex(Conflict, 'Other processes are using the memory'): await self.load('c')
+        self.assertLess(time.monotonic() - began, 3)
 
     async def test_cancellation_cleans_target_before_releasing_admission(self):
         self.hold = asyncio.Event()
@@ -338,7 +391,7 @@ class ResidencyTests(unittest.IsolatedAsyncioTestCase):
         await self.deck.prepare_resident('c', 'owned', {'token': ask.exception.memory_choice['token'], 'models': ['a']})
         await self.load('c')
         self.assertEqual(set(self.loaded), {'a', 'b', 'c'})
-        self.assertFalse(any(method == 'POST' for method, _ in self.calls))
+        self.assertFalse(any('unload' in path for _, path in self.calls))
 
     async def test_control_choice_response_releases_guard_without_starting(self):
         s.RT.requests.clear()
@@ -398,6 +451,303 @@ class ResidencyTests(unittest.IsolatedAsyncioTestCase):
 MAC_MODEL = 'deck-' + 'f' * 16
 
 
+class MeasuredLoadTests(unittest.IsolatedAsyncioTestCase):
+    """A load lasts until the model answers. Its runtime's check may pass long before that."""
+    asyncTearDown = ResidencyTests.asyncTearDown
+    load = ResidencyTests.load
+    settled = ResidencyTests.settled
+
+    async def asyncSetUp(self):
+        await ResidencyTests.asyncSetUp(self)
+        for p in self.patches[1:3]: p.stop()  # The clock of a load, which the other tests leave out.
+        self.asked, self.answers = [], lambda seconds: httpx.Response(200, json={'choices': [{'message': {'content': 'Hello'}}]})
+        old = s.RT.http
+        started = time.monotonic()
+
+        async def upstream(req):
+            if req.url.path == '/api/ps': return httpx.Response(200, json={'models': []})
+            if req.url.path == '/api/models/unload':
+                self.loaded.clear()
+                return httpx.Response(200, text='OK')
+            if req.url.path != '/v1/chat/completions': return await old._transport.handler(req)
+            self.asked.append(json.loads(req.content))
+            return self.answers(time.monotonic() - started)
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        await old.aclose()
+
+    def recorded(self):
+        return [(r['model'], r['seconds'], r['answered']) for r in s.DB.query('SELECT model, seconds, answered FROM load_times')]
+
+    async def test_a_load_ends_with_the_first_answer_and_not_with_the_check(self):
+        ready = httpx.Response(200, json={'choices': []})
+        self.answers = lambda seconds: ready if seconds > 1.6 else httpx.Response(503, json={'error': 'Loading model'})
+        await self.load('small')
+        self.assertEqual(self.recorded(), [('small', 2, 1)])
+        self.assertEqual((self.asked[-1]['model'], self.asked[-1]['max_tokens'], self.asked[-1]['stream']), ('small', 1, False))
+        self.assertGreater(len(self.asked), 1)
+        self.assertIsNone(s.RT.load)
+
+    async def test_a_model_that_ends_while_it_reads_its_weights_was_not_loaded(self):
+        for status in (502, 507):
+            with self.subTest(status):
+                self.answers = lambda seconds, status=status: httpx.Response(status, text='the process is gone')
+                with self.assertRaisesRegex(Conflict, 'stopped before its first answer'): await self.load('small')
+                self.assertEqual(set(self.loaded), {'a', 'b'})
+                self.assertEqual((self.recorded(), s.RT.load, s.DB.setting('deck.residency-pending')), ([], None, ''))
+
+    async def test_a_model_that_is_gone_after_a_refusal_was_not_loaded(self):
+        def answers(seconds):
+            self.loaded.pop('small')
+            return httpx.Response(500, text='unable to start process: upstream command exited prematurely')
+        self.answers = answers
+        with self.assertRaisesRegex(Conflict, 'stopped before its first answer'): await self.load('small')
+        self.assertEqual((set(self.loaded), self.recorded()), ({'a', 'b'}, []))
+
+    def mute(self):
+        """A runtime that passes its check, takes the question and never answers it."""
+        served = s.RT.http._transport.handler
+        self.waiting = asyncio.Event()
+
+        async def upstream(req):
+            if req.url.path == '/v1/chat/completions':
+                self.waiting.set()
+                await asyncio.sleep(3600)
+            return await served(req)
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+
+    async def test_a_model_that_never_answers_does_not_load_for_ever(self):
+        """The load's own limit is twenty minutes, and nothing else can be loaded or unloaded until it ends."""
+        with patch('model_deck_server.residency.FIRST_ANSWER_SECONDS', 1.5), patch.object(s, 'memory_need', lambda m: 1):
+            for busy in (True, False):
+                with self.subTest(busy=busy):
+                    self.answers = lambda seconds: httpx.Response(503, json={'error': 'Loading model'})
+                    if not busy: self.mute()
+                    began = time.monotonic()
+                    with self.assertRaisesRegex(Conflict, 'said it was ready but did not answer in time, so it was unloaded'): await self.load('small')
+                    self.assertLess(time.monotonic() - began, 4)
+                    self.assertEqual((set(self.loaded), self.recorded(), s.RT.load), ({'a', 'b'}, [], None))
+
+    async def test_a_large_model_has_a_second_per_gibibyte_for_its_first_answer(self):
+        """oMLX reads the weights only for the first request."""
+        self.answers = lambda seconds: httpx.Response(200 if seconds > 2 else 503, json={'choices': []})
+        with patch('model_deck_server.residency.FIRST_ANSWER_SECONDS', .5), patch.object(s, 'memory_need', lambda m: 5):
+            await self.load('small')
+        self.assertEqual((self.recorded()[0][2], set(self.loaded)), (1, {'a', 'b', 'small'}))
+
+    async def test_a_person_who_unloads_a_model_ends_the_wait_for_its_first_answer(self):
+        for asked in ('small', ''):
+            with self.subTest(asked):
+                self.mute()
+                s.RT.requests.clear()
+                with patch.object(s, 'settle_memory', AsyncMock(return_value=True)):
+                    load = await self.deck.start_control('load', {'model': 'small'})
+                    await self.waiting.wait()
+                    with self.assertRaisesRegex(Conflict, 'already running'): await self.deck.start_control('unload', {'model': 'a'})
+                    began = time.monotonic()
+                    unload = await self.deck.start_control('unload', {'model': asked})
+                    await self.settled(unload)
+                self.assertLess(time.monotonic() - began, 3)
+                self.assertEqual((load['status'], load['error']), ('failed', 'This model was unloaded before its first answer.'))
+                self.assertEqual((unload['status'], unload['error']), ('completed', None))
+                self.assertEqual((set(self.loaded), self.recorded(), s.RT.load, s.RT.requests), ({'a', 'b'} if asked else set(), [], None, {}))
+                self.assertEqual((s.DB.setting('deck.residency-pending'), s.DB.setting('deck.control-pending')), ('', ''))
+                self.loaded = {'a': 40, 'b': 28}
+
+    async def test_whoever_waits_for_a_model_that_is_unloaded_before_its_first_answer_is_told(self):
+        """The next one in line loaded it again, and the person was told that another operation runs."""
+        for asked in ('small', ''):
+            with self.subTest(asked):
+                self.mute()
+                s.RT.requests.clear()
+                with patch.object(s, 'settle_memory', AsyncMock(return_value=True)):
+                    ended = [asyncio.create_task(self.app('small', .1))]
+                    await self.waiting.wait()
+                    ended += [asyncio.create_task(s.enter_request('small')) for _ in range(2)]
+                    while sum('queuedAt' in v for v in s.RT.requests.values()) < 2: await asyncio.sleep(.02)
+                    unload = await self.deck.start_control('unload', {'model': asked})
+                    await self.settled(unload)
+                self.assertEqual((unload['status'], unload['error']), ('completed', None))
+                self.assertEqual([str(e) for e in await asyncio.wait_for(asyncio.gather(*ended, return_exceptions=True), 5)],
+                                 ['This model was unloaded before its first answer.'] * 3)
+                self.assertEqual((set(self.loaded), s.RT.requests), ({'a', 'b'} if asked else set(), {}))
+                self.loaded = {'a': 40, 'b': 28}
+
+    async def test_a_loaded_model_answers_while_requests_wait_for_the_one_being_loaded(self):
+        """They stood in the queue before everyone else's, for as long as that model owed its first answer."""
+        self.mute()
+        s.RT.requests.clear()
+        tasks = [asyncio.create_task(self.app('small', .1))]
+        await self.waiting.wait()
+        tasks.append(asyncio.create_task(self.app('small', .1)))
+        while not any(v.get('queued') for v in s.RT.requests.values()): await asyncio.sleep(.02)
+        ident, _ = await s.enter_request('a', wait=False)
+        await s.finish_request(ident)
+        # One that waits for a third model goes first, as ever.
+        tasks.append(asyncio.create_task(s.enter_request('c')))
+        while not any(v['model'] == 'c' for v in s.RT.requests.values()): await asyncio.sleep(.02)
+        with self.assertRaisesRegex(Conflict, 'A model load or control operation is running'): await s.enter_request('a', wait=False)
+        for task in reversed(tasks): task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertEqual(s.RT.requests, {})
+
+    async def test_a_loaded_model_answers_while_a_load_somebody_pressed_owes_its_first_answer(self):
+        """Its requests waited until then, up to five minutes, and a chat on the site was refused."""
+        self.mute()
+        s.RT.requests.clear()
+        starting, passed, served = asyncio.Event(), asyncio.Event(), s.RT.http._transport.handler
+
+        async def upstream(req):
+            if req.url.path.startswith('/upstream/'):
+                starting.set()
+                await passed.wait()
+            return await served(req)
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        load = await self.deck.start_control('load', {'model': 'small'})
+        await starting.wait()
+        with self.assertRaisesRegex(Conflict, 'A model load or control operation is running'): await s.enter_request('a', wait=False)
+        passed.set()
+        await self.waiting.wait()
+        second = asyncio.create_task(s.enter_request('small'))
+        while not any(v.get('queued') for v in s.RT.requests.values()): await asyncio.sleep(.02)
+        ident, _ = await s.enter_request('a', wait=False)
+        await s.finish_request(ident)
+        self.assertFalse(second.done())
+        await self.settled(await self.deck.start_control('unload', {'model': 'small'}))
+        with self.assertRaisesRegex(Conflict, 'unloaded before its first answer'): await asyncio.wait_for(second, 5)
+        self.assertEqual((load['status'], s.RT.requests), ('failed', {}))
+
+    async def test_a_model_unloaded_before_its_first_answer_is_reported_as_unloaded_while_another_one_answers(self):
+        """It was gone, and the person was told that it can't be unloaded because the other model is answering a request."""
+        for pressed in (True, False):
+            with self.subTest(pressed=pressed):
+                self.mute()
+                s.RT.requests.clear()
+                load = asyncio.create_task(self.deck.start_control('load', {'model': 'small'}) if pressed else self.app('small', .1))
+                await self.waiting.wait()
+                neighbour, _ = await s.enter_request('a', wait=False)
+                unload = await self.deck.start_control('unload', {'model': 'small'})
+                self.assertEqual((unload['status'], unload['error'], unload['model']), ('completed', None, 'small'))
+                self.assertEqual((set(self.loaded), set(s.RT.requests)), ({'a', 'b'}, {neighbour}))
+                self.assertEqual((self.deck.operations[unload['id']], self.deck.db.get('operations', 'unload:small')), (unload, unload))
+                # The others are still loaded, so everything can't be unloaded yet.
+                with self.assertRaisesRegex(Conflict, 'a is answering a request'): await self.deck.start_control('unload', {'model': ''})
+                await asyncio.gather(load, return_exceptions=True)
+        self.mute()
+        s.RT.requests.clear()
+        await self.deck.start_control('load', {'model': 'small'})
+        await self.waiting.wait()
+        with patch.object(self.deck, 'stop', AsyncMock(side_effect=RuntimeError('still running'))):
+            with self.assertRaisesRegex(Conflict, 'is recovering'): await self.deck.start_control('unload', {'model': 'small'})
+
+    async def test_a_cancelled_request_ends_the_wait_for_the_first_answer_and_unloads_the_model(self):
+        """Nobody has read yet what it takes. Left loaded, its weights could arrive beside those of the next model."""
+        self.mute()
+        task = asyncio.create_task(self.load('small'))
+        await self.waiting.wait()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError): await asyncio.wait_for(task, 3)
+        self.assertEqual((set(self.loaded), self.recorded(), s.RT.load), ({'a', 'b'}, [], None))
+
+    async def test_a_request_gets_its_answer_when_the_one_that_loads_its_model_goes_away(self):
+        """It was let in while the model was still being unloaded, and refused: another model is starting or stopping."""
+        for stage in ('starting', 'answering'):
+            with self.subTest(stage):
+                states, started, there, gone = {'a': 'ready', 'b': 'ready'}, [], asyncio.Event(), asyncio.Event()
+
+                async def upstream(req):
+                    path, model = req.url.path, 'small'
+                    if path == '/running': return httpx.Response(200, json={'running': [{'model': m, 'state': state} for m, state in states.items()]})
+                    if path == '/api/ps': return httpx.Response(200, json={'models': []})
+                    if path == '/api/models/unload/small':
+                        states[model] = 'stopping'
+                        await asyncio.sleep(.5)
+                        states.pop(model)
+                        return httpx.Response(200, text='OK')
+                    if path == '/upstream/small/v1/models':
+                        states[model] = 'starting'
+                        started.append(model)
+                        if stage == 'starting' and len(started) == 1:
+                            there.set()
+                            await gone.wait()
+                        states[model] = 'ready'
+                        return httpx.Response(200, json={'data': [{'id': model}]})
+                    if json.loads(req.content)['stream']:
+                        return httpx.Response(200, content=b'data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+                                              headers={'content-type': 'text/event-stream'})
+                    if stage == 'answering' and not there.is_set():
+                        there.set()
+                        await gone.wait()
+                    return httpx.Response(200, json={'choices': []})
+                s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+                s.RT.requests.clear()
+                first, second = (Client({'model': 'small', 'stream': True, 'messages': [{'role': 'user', 'content': 'hi'}]}) for _ in range(2))
+                calls = [first.start()]
+                await there.wait()
+                calls.append(second.start())
+                while not any(v.get('queued') for v in s.RT.requests.values()): await asyncio.sleep(.02)
+                first.hangup.set()
+                while states['small'] != 'stopping': await asyncio.sleep(.01)
+                ident, _ = await s.enter_request('a', wait=False)  # A loaded model waits for none of this.
+                await s.finish_request(ident)
+                await asyncio.wait_for(asyncio.gather(*calls), 8)
+                self.assertIn(b'Hello', b''.join(m.get('body', b'') for m in second.messages))
+                self.assertEqual((len(started), states['small'], s.RT.requests), (2, 'ready', {}))
+
+    async def app(self, model, seconds):
+        """A request as the gateway runs one, on a runtime with one place."""
+        ident, deadline = await s.enter_request(model)
+        try:
+            await self.deck.ensure_resident(model, deadline, ident)
+            self.taken += 1
+            await asyncio.sleep(seconds)
+            self.assertIn(model, self.loaded, 'unloaded in the middle of an answer')
+            self.taken -= 1
+        finally: await s.finish_request(ident)
+
+    async def test_nobody_is_let_in_before_the_load_is_over(self):
+        """The second request got the runtime's only place, the load's question met 503 until its limit, and the model
+        was unloaded in the middle of the second request's answer."""
+        self.taken = 0
+        self.answers = lambda seconds: httpx.Response(503 if seconds < 1.2 or self.taken else 200, json={'choices': []})
+        s.RT.requests.clear()
+        with patch.object(s, 'LOAD_TIMEOUT', 3), patch('model_deck_server.residency.FIRST_ANSWER_SECONDS', 3, create=True), patch.object(s, 'memory_need', lambda m: 1):
+            first = asyncio.create_task(self.app('small', .1))
+            await asyncio.sleep(.5)
+            self.assertIn('small', self.loaded)
+            await asyncio.gather(first, self.app('small', 5))
+        self.assertEqual([row[0] for row in self.recorded()], ['small'])
+
+    async def test_a_request_whose_model_is_loaded_holds_up_nobody(self):
+        """Also one that waits for its whole answer: later loads and the model's other requests need not wait for it."""
+        self.taken = 0
+        s.RT.requests.clear()
+        first = asyncio.create_task(self.app('small', 1.5))
+        while not self.taken and not first.done(): await asyncio.sleep(.02)
+        ident, _ = await asyncio.wait_for(s.enter_request('small', wait=False), 1)
+        self.assertFalse([v for v in s.RT.requests.values() if v['cold']])
+        await s.finish_request(ident)
+        await first
+
+    async def test_a_model_that_cannot_chat_is_loaded_and_its_refusal_ends_the_load(self):
+        """One for embeddings or pictures refuses the question, each runtime in its own way. A 500 may be anything."""
+        for status in (400, 404, 422, 500, 501):
+            with self.subTest(status):
+                self.loaded.pop('small', None)
+                s.DB.execute('DELETE FROM load_times')
+                self.answers = lambda seconds, status=status: httpx.Response(status, json={'error': 'This model does not support chat.'})
+                await self.load('small')
+                self.assertEqual(set(self.loaded), {'a', 'b', 'small'})
+                self.assertEqual(self.recorded(), [('small', 1, int(status != 500))])
+
+    async def test_what_a_model_leaves_free_is_read_after_its_weights_are_in(self):
+        def answers(seconds):
+            self.costs['small'], self.loaded['small'] = 80, 80  # The weights arrive with the first request.
+            return httpx.Response(200, json={'choices': []})
+        self.answers = answers
+        with self.assertRaisesRegex(Conflict, 'left too little free memory'): await self.load('small')
+        self.assertEqual(set(self.loaded), {'a', 'b'})
+
+
 class MachineLockTests(unittest.IsolatedAsyncioTestCase):
     """An operation that cannot finish on one machine locks that machine, never the fleet."""
     async def asyncSetUp(self):
@@ -411,6 +761,7 @@ class MachineLockTests(unittest.IsolatedAsyncioTestCase):
         self.deck.db.put('profiles', MAC_MODEL, {'id': MAC_MODEL, 'name': 'Qwen MLX', 'engine': 'mlx', 'machine': 'm3-ultra',
                                                  'profile': {'context': 4096, 'nodes': 1, 'memoryGiB': 20}})
         self.loaded = {'head': {support.MODEL}, 'm3-ultra': {MAC_MODEL}}
+        self.states = {}  # A model that is not ready, by what llama-swap says of it.
         self.mac = None  # How the Mac's llama-swap fails: an exception class for every request, or a function of the request.
 
         def upstream(req):
@@ -420,19 +771,23 @@ class MachineLockTests(unittest.IsolatedAsyncioTestCase):
                 if failure: raise failure
             path = req.url.path
             if path == '/running':
-                return httpx.Response(200, json={'running': [{'model': m, 'state': 'ready'} for m in self.loaded[machine]]})
+                return httpx.Response(200, json={'running': [{'model': m, 'state': self.states.get(m, 'ready')} for m in self.loaded[machine]]})
             if path == '/v1/models':
                 return httpx.Response(200, json={'data': [{'id': m} for m in self.loaded[machine]]})
             if path == '/api/models/unload':
                 self.loaded[machine].clear()
                 return httpx.Response(200)
             if path.startswith('/api/models/unload/'):
-                self.loaded[machine].discard(path.rsplit('/', 1)[1])
+                model = path.rsplit('/', 1)[1]
+                if self.states.get(model) == 'unknown': return httpx.Response(404, json={'error': 'model not found'})
+                self.loaded[machine].discard(model)
                 return httpx.Response(200)
             if path.startswith('/upstream/'):
                 model = path.split('/')[2]
                 self.loaded[machine].add(model)
                 return httpx.Response(200, json={'data': [{'id': model}]})
+            if path == '/v1/chat/completions':
+                return httpx.Response(200, json={'choices': []})
             raise AssertionError((req.method, str(req.url)))
         s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
 
@@ -475,9 +830,42 @@ class MachineLockTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.loaded['m3-ultra'], {MAC_MODEL})
             # A request for it is a request for the Mac's copy too.
             self.loaded['m3-ultra'].clear()
+            await support.read_fleet()
             ident, _ = await s.enter_request(MAC_MODEL, wait=False)
             self.assertTrue(s.RT.requests[ident]['cold'])
             await s.finish_request(ident)
+
+    async def test_whoever_waits_for_a_macs_model_is_not_let_in_as_if_it_were_loaded_once_it_is_gone(self):
+        """The Mac's list still named the model that the first request had given up. The next one was let in beside a busy
+        neighbour, found it gone, and was refused."""
+        other, asked, served = 'deck-' + 'e' * 16, asyncio.Event(), s.RT.http._transport.handler
+        self.deck.db.put('profiles', other, {'id': other, 'name': 'Other', 'engine': 'mlx', 'machine': 'm3-ultra',
+                                             'profile': {'context': 4096, 'nodes': 1, 'memoryGiB': 20}})
+
+        async def upstream(req):
+            if req.url.path == '/v1/chat/completions':
+                asked.set()
+                await asyncio.sleep(3600)
+            return served(req)
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+        reading = {'memoryAvailableGiB': 200, 'memoryTotalGiB': 256}
+        with patch.object(self.deck, 'machine_helper', AsyncMock(return_value=reading)):
+            first, deadline = await s.enter_request(other)
+            load = asyncio.create_task(self.deck.ensure_resident(other, deadline, first))
+            await asked.wait()
+            await support.read_fleet()
+            second = asyncio.create_task(s.enter_request(other))
+            while not any(v.get('queued') for v in s.RT.requests.values()): await asyncio.sleep(.01)
+            neighbour, _ = await s.enter_request(MAC_MODEL)
+            load.cancel()
+            await asyncio.gather(load, return_exceptions=True)
+            await s.finish_request(first)
+            await asyncio.sleep(.1)
+            self.assertFalse(second.done())
+            await s.finish_request(neighbour)
+            ident, _ = await asyncio.wait_for(second, 5)
+        self.assertTrue(s.RT.requests[ident]['cold'])
+        await s.finish_request(ident)
 
     async def test_a_control_whose_machine_refuses_the_connection_changes_nothing_and_says_which(self):
         self.mac = httpx.ConnectError
@@ -558,6 +946,27 @@ class MachineLockTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.loaded['head'], set())
         await self.assert_head_serves()
 
+    async def test_a_crash_in_the_middle_of_a_load_or_unload_costs_only_that_model(self):
+        """What else runs there served before the operation and is no part of it; nobody agreed to lose it."""
+        other = 'deck-' + 'e' * 16
+        transport, client = s.RT.http._transport, httpx.AsyncClient
+        for machine, serving in (('m3-ultra', MAC_MODEL), ('head', support.MODEL)):
+            self.deck.db.put('profiles', other, {'id': other, 'name': 'Other', 'engine': 'llama.cpp', 'machine': machine,
+                                                 'profile': {'context': 4096, 'nodes': 1, 'memoryGiB': 20}})
+            for kind, state in (('load', 'starting'), ('unload', 'ready'), ('unload', 'stopping'), ('load', 'unknown')):
+                with self.subTest(machine=machine, kind=kind, state=state):
+                    self.loaded = {'head': {support.MODEL}, 'm3-ultra': {MAC_MODEL}}
+                    if state != 'unknown': self.loaded[machine] = {serving, other}
+                    self.states = {other: state}
+                    s.DB.set_setting('booted', '1')
+                    s.DB.set_setting('deck.control-pending', json.dumps({'id': 'a' * 24, 'kind': kind, 'model': other, 'machine': machine}))
+                    s.DB.set_setting('deck.residency-pending', other)
+                    with (patch.object(s.httpx, 'AsyncClient', lambda **kw: client(transport=transport)), patch.object(s, 'tick', AsyncMock()),
+                          patch.object(s, 'settle_memory', AsyncMock(return_value=True)), patch.object(s, 'BOOT_UNLOAD_DELAY', .01)):
+                        async with s.lifespan(s.app): pass
+                    self.assertEqual(self.loaded, {'head': {support.MODEL}, 'm3-ultra': {MAC_MODEL}})
+                    self.assertEqual((s.quarantined(), s.DB.setting('quarantine', '0'), s.DB.setting('deck.residency-pending')), ({}, '0', ''))
+
     async def test_one_missed_read_after_an_unload_is_read_again(self):
         missed = []
         def once_after_the_unload(req):
@@ -598,6 +1007,368 @@ class MachineLockTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_head_serves()
 
 
+THIRD, FOURTH = ({**support.PARTNER, 'id': f'spark-{n}', 'name': f'DGX Spark {n}', 'label': f'Spark {n}', 'ssh': f'owner@spark-{n}.invalid'} for n in (3, 4))
+
+
+class FourSparkTests(unittest.IsolatedAsyncioTestCase):
+    """Loads on a fleet of four Sparks, from the click to the runtime, with only llama-swap and the memory readings faked.
+
+    Each model: the Sparks it runs on, the GiB it asks for on each of them, and the GiB it really holds there."""
+    MODELS = {'glm': (4, 105, 103), 'pair': (2, 60, 58), 'other-pair': (2, 40, 40), 'one': (1, 30, 28), 'two': (1, 40, 40), 'three': (1, 45, 44), 'five': (5, 90, 90),
+              'four': (4, 60, 58), 'other-four': (4, 75, 75)}
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        # The registry lists the partner of the pair last: a model across two Sparks still takes the head and it.
+        support.configure(Path(self.tmp.name).resolve(), machines=[support.HEAD, THIRD, FOURTH, support.PARTNER], resident=True)
+        self.deck = s.deck_runtime()
+        self.ids = {name: 'deck-' + str(index) * 16 for index, name in enumerate(self.MODELS)}
+        self.names = {ident: name for name, ident in self.ids.items()}
+        for name, (nodes, need, _) in self.MODELS.items():
+            self.deck.db.put('profiles', self.ids[name], {'id': self.ids[name], 'name': name.capitalize(), 'engine': 'llama.cpp', 'machine': 'head', 'artifactId': None,
+                                                          'profile': {'context': 8192, 'nodes': nodes, 'memoryGiB': need, 'format': 'GGUF'}})
+        self.loaded, self.lingering, self.silent, self.posts, self.reads = [], [], set(), [], []
+        self.starting = set()
+
+        def upstream(req):
+            path = req.url.path
+            if path == '/v1/models' and req.method == 'GET':
+                return httpx.Response(200, json={'data': [{'id': i, 'name': n} for n, i in self.ids.items()]})
+            if path == '/running':
+                return httpx.Response(200, json={'running': [{'model': self.ids[n], 'state': 'starting' if n in self.starting else 'ready'} for n in self.loaded]})
+            if path == '/api/models/unload':
+                self.loaded.clear()
+                return httpx.Response(200)
+            if path.startswith('/api/models/unload/'):
+                name = self.names[path.rsplit('/', 1)[1]]
+                self.posts.append(name)
+                self.loaded.remove(name)
+                return httpx.Response(200)
+            if path.startswith('/upstream/'):
+                self.loaded.append(self.names[path.split('/')[2]])
+                return httpx.Response(200, json={'data': [{}]})
+            if path == '/api/ps':
+                return httpx.Response(200, json={'models': []})
+            if path == '/v1/chat/completions':
+                return httpx.Response(200, json={'choices': []})
+            raise AssertionError((req.method, path))
+
+        async def command(*args, **kwargs):
+            spark = next(m for m in s.FLEET.partners if m['ssh'] in args)
+            self.reads.append(spark['id'])
+            if spark['id'] in self.silent: raise Conflict('The machine operation failed. Check the runtime and retry.')
+            return json.dumps([self.free(s.FLEET.sparks.index(spark)), 121.7])
+        self.patches = [patch.object(s, 'RT', s.Runtime()), patch.object(self.deck, 'command', side_effect=command), patch.object(s, 'telemetry', AsyncMock(return_value=[])),
+                        patch.object(s, 'model_memory', lambda kind: (self.free(0), 121.7)), patch('model_deck_server.residency.SETTLE_SECONDS', 1),
+                        patch('model_deck_server.residency.SPARKS_SETTLE_SECONDS', 3)]
+        for p in self.patches: p.start()
+        s.RT.deck = self.deck
+        s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+
+    async def asyncTearDown(self):
+        await self.deck.close()
+        await s.RT.http.aclose()
+        for p in reversed(self.patches): p.stop()
+        self.tmp.cleanup()
+
+    def free(self, index):
+        """What a Spark has free: a model holds its share on the first Sparks it says it runs on."""
+        held = sum(self.MODELS[n][2] for n in self.loaded + self.lingering if self.MODELS[n][0] > index)
+        return 117.0 - held
+
+    async def ask(self, model, choice=None):
+        """The owner's Load, as the site and Ownlight send it: the finished operation, or the question's figures."""
+        try:
+            operation = await self.deck.start_control('load', {'model': self.ids[model], **({'unloadChoice': choice} if choice else {})})
+        except MemoryChoice as question:
+            return question.memory_choice
+        for _ in range(400):
+            if operation['status'] != 'running': break
+            await asyncio.sleep(.02)
+        return operation
+
+    def picks(self, plan):
+        return [self.names[i] for i in plan['suggested']]
+
+    async def test_a_model_across_four_sparks_makes_room_for_one_across_two(self):
+        self.loaded = ['glm']
+        plan = await self.ask('pair')
+        self.assertEqual([(m['name'], m['availableGiB'], m['neededGiB']) for m in plan['machines']], [('Spark 1', 14.0, 46.0), ('Spark 2', 14.0, 46.0)])
+        self.assertEqual(plan['models'], [{'id': self.ids['glm'], 'name': 'glm', 'nodes': 4, 'machine': 'head',
+                                           'machines': ['Spark 1', 'Spark 2', 'Spark 3', 'Spark 4'], 'active': 0, 'estimatedGiB': 105.0}])
+        self.assertEqual((plan['requiredGiB'], self.picks(plan), self.posts), (60.0, ['glm'], []))
+        operation = await self.ask('pair', {'token': plan['token'], 'models': plan['suggested']})
+        self.assertEqual((operation['status'], operation['error']), ('completed', None))
+        self.assertEqual((self.loaded, self.posts), (['pair'], ['glm']))
+        self.assertEqual((s.quarantined(), s.RT.requests), ({}, {}))
+
+    async def test_a_model_across_four_sparks_is_refused_until_every_spark_has_room(self):
+        self.loaded = ['pair', 'one']
+        plan = await self.ask('glm')
+        self.assertEqual([(m['name'], m['neededGiB']) for m in plan['machines']], [('Spark 1', 74.0), ('Spark 2', 46.0), ('Spark 3', 0), ('Spark 4', 0)])
+        self.assertEqual({m['name']: m['machines'] for m in plan['models']}, {'pair': ['Spark 1', 'Spark 2'], 'one': ['Spark 1']})
+        self.assertEqual(self.picks(plan), ['pair', 'one'])
+        with self.assertRaisesRegex(Conflict, r'^Spark 2 still needs 46\.0 GiB\. Also choose a model that runs there\.$'):
+            await self.ask('glm', {'token': plan['token'], 'models': [self.ids['one']]})
+        self.assertEqual((self.loaded, self.posts), (['pair', 'one'], []))
+        plan = await self.ask('glm')
+        self.assertEqual((await self.ask('glm', {'token': plan['token'], 'models': plan['suggested']}))['status'], 'completed')
+        self.assertEqual(self.loaded, ['glm'])
+
+    async def test_a_small_model_loads_beside_a_pair_without_asking(self):
+        self.loaded = ['pair']
+        self.assertEqual((await self.ask('one'))['status'], 'completed')
+        self.assertEqual((self.loaded, self.reads), (['pair', 'one'], []))  # A one-Spark model never asks the other Sparks.
+
+    async def test_the_suggestion_is_the_fewest_models_that_make_room(self):
+        """Of three small models two have to go for a pair, and the choice that frees the least is offered."""
+        self.loaded = ['one', 'two', 'three']  # 5 GiB free on Spark 1.
+        plan = await self.ask('pair')
+        self.assertEqual({m['name'] for m in plan['models']}, {'one', 'two', 'three'})
+        self.assertEqual(self.picks(plan), ['one', 'two'])
+        self.assertEqual((await self.ask('pair', {'token': plan['token'], 'models': plan['suggested']}))['status'], 'completed')
+        self.assertEqual((self.loaded, self.posts), (['three', 'pair'], ['one', 'two']))
+
+    async def test_a_chosen_model_is_not_unloaded_for_a_spark_it_does_not_run_on(self):
+        self.loaded = ['pair', 'one']
+        free = self.free
+        with patch.dict(self.MODELS, one=(1, 30, 5)), patch.object(self, 'free', lambda index: free(index) - 30 * (index == 1)):
+            plan = await self.ask('glm')
+            operation = await self.ask('glm', {'token': plan['token'], 'models': [self.ids['pair'], self.ids['one']]})
+        self.assertEqual(operation['error'], 'The selected models did not free enough memory (Spark 2 still needs 18.0 GiB). '
+                                             'Retry to choose additional models; no other model was unloaded.')
+        self.assertEqual((self.loaded, self.posts), (['one'], ['pair']))
+
+    async def test_memory_other_sparks_give_back_late_is_waited_for(self):
+        """The launcher stops its workers over SSH, so their memory returns after llama-swap calls the model gone."""
+        self.loaded, self.lingering = ['glm'], []
+        plan = await self.ask('pair')
+        free = self.free
+        gone = []
+
+        def late(index):
+            if 'glm' in self.loaded or index == 0: return free(index)
+            gone.append(time.monotonic())
+            return 14.0 if gone[-1] - gone[0] < 1.5 else free(index)
+        with patch.object(self, 'free', late):
+            operation = await self.ask('pair', {'token': plan['token'], 'models': plan['suggested']})
+        self.assertEqual((operation['status'], operation['error'], self.loaded), ('completed', None, ['pair']))
+
+    async def test_a_load_right_after_an_unload_waits_for_the_memory_it_gives_back(self):
+        """llama-swap calls the model gone while the other Sparks still free theirs. Until they have, the next load was told
+        that other programs use the memory, or asked for another model's."""
+        for then, beside in (('glm', []), ('other-pair', ['one'])):
+            with self.subTest(then):
+                self.loaded, self.lingering = ['pair', *beside], []
+                operation = await self.deck.start_control('unload', {'model': self.ids['pair']})
+                self.lingering = ['pair']
+                while operation['status'] == 'running': await asyncio.sleep(.01)
+                asyncio.get_running_loop().call_later(.8, self.lingering.clear)
+                self.assertEqual((operation['status'], self.loaded), ('completed', beside))
+                operation = await self.ask(then)
+                self.assertEqual((operation.get('status'), operation.get('error'), self.loaded), ('completed', None, [*beside, then]))
+
+    async def unload_and_lag(self, model, back):
+        """Unload a model whose memory returns back[i] seconds later on Spark i, after llama-swap calls it gone."""
+        s.RT.machines = [{'id': m['id'], 'memoryAvailableGiB': self.free(i)} for i, m in enumerate(s.FLEET.sparks)]
+        settle = patch('model_deck_server.residency.SPARKS_SETTLE_SECONDS', 30)
+        settle.start()
+        self.addCleanup(settle.stop)
+        operation = await self.deck.start_control('unload', {'model': self.ids[model]})
+        while operation['status'] == 'running': await asyncio.sleep(.01)
+        self.assertEqual(operation['status'], 'completed')
+        free, gone, holds = self.free, time.monotonic(), self.MODELS[model][2]
+        late = patch.object(self, 'free', lambda i: free(i) - holds * (time.monotonic() - gone < back[i]))
+        late.start()
+        self.addCleanup(late.stop)
+
+    async def test_memory_that_one_spark_gives_back_last_is_waited_for(self):
+        """The wait ended a settling time after the first of them, or after the click when none had begun."""
+        for back in ((0, .4, 2.5, 2.5), (2.5, 2.5, 2.5, 2.5)):
+            with self.subTest(back):
+                self.loaded = ['four', 'one']
+                await self.unload_and_lag('four', back)
+                operation = await self.ask('other-four')
+                self.assertEqual((operation.get('status'), self.loaded), ('completed', ['one', 'other-four']))
+
+    async def test_what_must_go_is_asked_soon_when_the_memory_is_back_already(self):
+        self.loaded = ['four', 'one']
+        await self.unload_and_lag('four', (0, 0, 0, 0))
+        began = time.monotonic()
+        plan = await self.ask('glm')
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual((self.picks(plan), self.loaded), (['one'], ['one']))
+
+    async def test_a_load_is_answered_before_ownlight_stops_waiting(self):
+        self.loaded = ['four', 'one']
+        await self.unload_and_lag('four', (99, 99, 99, 99))
+        began = time.monotonic()
+        with patch('model_deck_server.residency.RECLAIM_SECONDS', .6, create=True): plan = await self.ask('glm')
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn('token', plan)
+
+    async def test_a_load_right_after_a_restart_waits_for_the_memory_of_the_one_it_cut_off(self):
+        self.loaded, self.starting, self.lingering = ['pair', 'two'], {'two'}, ['two']
+        s.DB.set_setting('deck.residency-pending', self.ids['two'])
+        self.assertIsNone(await s.recover_cut_off(*s.cut_off_operation()))
+        self.assertEqual((self.loaded, self.posts), (['pair'], ['two']))
+        s.DB.set_setting('deck.residency-pending', '')
+        asyncio.get_running_loop().call_later(.6, self.lingering.clear)
+        operation = await self.ask('three')
+        self.assertEqual((operation.get('status'), operation.get('error'), self.loaded), ('completed', None, ['pair', 'three']))
+
+    async def test_a_load_right_after_everything_was_unloaded_waits_for_the_other_sparks(self):
+        self.loaded = ['pair']
+        free, held = self.free, [58]
+        with patch.object(self, 'free', lambda index: free(index) - sum(held) * (index == 1 and not self.loaded)):
+            operation = await self.deck.start_control('unload', {'model': ''})
+            while operation['status'] == 'running': await asyncio.sleep(.01)
+            asyncio.get_running_loop().call_later(.8, held.clear)
+            self.assertEqual((operation['status'], operation['error'], self.loaded), ('completed', None, []))
+            operation = await self.ask('glm')
+        self.assertEqual((operation.get('status'), operation.get('error'), self.loaded), ('completed', None, ['glm']))
+
+    async def test_one_dropped_reading_after_an_unload_does_not_fail_the_load(self):
+        self.loaded = ['glm']
+        plan = await self.ask('pair')
+        read, missed = self.deck.command.side_effect, []
+
+        async def once(*args, **kwargs):
+            if 'glm' not in self.loaded and not missed:
+                missed.append(1)
+                raise TimeoutError()
+            return await read(*args, **kwargs)
+        with patch.object(self.deck, 'command', side_effect=once):
+            operation = await self.ask('pair', {'token': plan['token'], 'models': plan['suggested']})
+        self.assertEqual((operation['status'], operation['error'], missed), ('completed', None, [1]))
+
+    async def test_silent_sparks_are_named_and_nothing_is_unloaded(self):
+        self.loaded, self.silent = ['pair'], {'spark-3'}
+        with self.assertRaisesRegex(Conflict, '^Spark 3 did not answer, so its free memory is unknown. Check that it is on and connected, then try again.$'):
+            await self.ask('glm')
+        self.silent = {'spark-3', 'worker'}
+        with self.assertRaisesRegex(Conflict, '^Spark 2 and Spark 3 did not answer, so their free memory is unknown'): await self.ask('glm')
+        self.assertEqual((self.loaded, self.posts, s.RT.requests), (['pair'], [], {}))
+        self.assertEqual((await self.ask('one'))['status'], 'completed')  # Spark 1 answers for itself.
+
+    async def test_every_spark_is_read_at_the_same_time(self):
+        inside, most = [0], [0]
+
+        async def slow(*args, **kwargs):
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+            await asyncio.sleep(.05)
+            inside[0] -= 1
+            return '[100.0, 121.7]'
+        with patch.object(self.deck, 'command', side_effect=slow):
+            self.assertEqual(await self.deck.resident_memory(4), [(117.0, 121.7)] + [(100.0, 121.7)] * 3)
+        self.assertEqual(most, [3])
+
+    async def test_a_model_across_more_sparks_than_there_are_is_refused_in_words(self):
+        reason = ('^This model runs across 5 DGX Sparks, and Model Deck knows 4. Add the others to the machine registry, or choose another model.$')
+        listed = next(m for m in await s.catalog() if m['id'] == self.ids['five'])
+        self.assertEqual((listed['nodes'], listed['available']), (5, False))
+        self.assertRegex(listed['unavailableReason'], reason)
+        with self.assertRaisesRegex(Conflict, reason): await self.ask('five')
+        with self.assertRaisesRegex(Conflict, reason): await s.enter_request(self.ids['five'])
+        with self.assertRaisesRegex(Conflict, reason): await self.deck.resident_memory(5)
+        self.assertEqual((self.posts, self.loaded), ([], []))
+
+    async def test_a_model_that_answers_is_asked_about_but_never_unloaded(self):
+        self.loaded = ['glm']
+        ident, _ = await s.enter_request(self.ids['glm'])
+        plan = await self.ask('pair')
+        self.assertEqual([(m['name'], m['active']) for m in plan['models']], [('glm', 1)])
+        self.assertEqual(self.picks(plan), ['glm'])
+        choice = {'token': plan['token'], 'models': plan['suggested']}
+        with self.assertRaisesRegex(Conflict, '^Glm is answering a request on the DGX Spark cluster, and no model there can be loaded, unloaded or changed '
+                                              'until it finishes. Wait for it or stop it, then try again.$'):
+            await self.ask('pair', choice)
+        second, _ = await s.enter_request(self.ids['glm'])
+        with self.assertRaisesRegex(Conflict, '^Glm is answering 2 requests on the DGX Spark cluster, .* until they finish. Wait for them or stop them, then try again.$'):
+            await self.deck.start_control('unload', {'model': self.ids['glm']})
+        self.assertEqual((self.loaded, self.posts), (['glm'], []))
+        for request in (ident, second): await s.finish_request(request)
+        self.assertEqual((await self.ask('pair', choice))['status'], 'completed')  # The answer to the question still stands.
+        self.assertEqual(self.loaded, ['pair'])
+
+    async def test_an_idle_model_goes_before_one_that_answers(self):
+        self.loaded = ['two', 'three', 'one']
+        ident, _ = await s.enter_request(self.ids['two'])
+        self.assertEqual(self.picks(await self.ask('other-pair')), ['three'])  # Less would be freed by unloading Two, which is answering.
+        await s.finish_request(ident)
+        self.assertEqual(self.picks(await self.ask('other-pair')), ['two'])
+
+    async def test_nothing_is_suggested_when_no_choice_would_do(self):
+        self.loaded, self.lingering = ['one'], ['three', 'two']  # Something outside Model Deck holds the rest.
+        plan = await self.ask('glm')
+        self.assertEqual(([m['name'] for m in plan['models']], plan['suggested']), (['one'], []))
+        # The most it ever had free doesn't make that memory the model's.
+        s.note_free([{'id': m['id'], 'memoryAvailableGiB': 117.0} for m in s.FLEET.sparks])
+        plan = await self.ask('glm')
+        self.assertEqual((plan['models'][0]['estimatedGiB'], plan['suggested']), (36.0, []))
+
+    async def test_a_model_that_holds_more_than_its_estimate_still_makes_room(self):
+        """One set to 90 GiB held 103, so the next was told that unloading everything there would not do."""
+        low = self.deck.db.get('profiles', self.ids['five'])
+        self.deck.db.put('profiles', low['id'], {**low, 'profile': {**low['profile'], 'nodes': 4}})
+        self.loaded = ['five']
+        with patch.dict(self.MODELS, five=(4, 90, 103)):
+            self.assertEqual((await self.ask('glm'))['suggested'], [])
+            s.note_free([{'id': m['id'], 'memoryAvailableGiB': 117.0} for m in s.FLEET.sparks])
+            s.note_free([{'id': m['id'], 'memoryAvailableGiB': 14.0} for m in s.FLEET.sparks] + [{'id': 'head', 'online': False}])
+            plan = await self.ask('glm')
+            self.assertEqual(([m['estimatedGiB'] for m in plan['models']], self.picks(plan)), ([103.0], ['five']))
+            operation = await self.ask('glm', {'token': plan['token'], 'models': plan['suggested']})
+        self.assertEqual((operation['status'], self.loaded, self.posts), ('completed', ['glm'], ['five']))
+
+    async def test_room_that_was_promised_and_did_not_come_is_not_promised_again(self):
+        s.note_free([{'id': m['id'], 'memoryAvailableGiB': 117.0} for m in s.FLEET.sparks])
+        self.loaded, self.lingering = ['two'], ['one']
+        with patch.dict(self.MODELS, one=(1, 30, 15)):  # Something outside Model Deck, not much more than a guess is off.
+            plan = await self.ask('glm')
+            self.assertEqual(self.picks(plan), ['two'])
+            operation = await self.ask('glm', {'token': plan['token'], 'models': plan['suggested']})
+        self.assertEqual(operation['error'], 'The selected models did not free enough memory (Spark 1 still needs 3.0 GiB). '
+                                             'Retry to choose additional models; no other model was unloaded.')
+        self.assertEqual(s.DB.setting('deck.most-free'), '{}')
+
+    async def test_a_profile_made_from_a_download_never_claims_more_than_its_machine(self):
+        """Its launcher is written here and starts one process, whatever a restored or edited row says."""
+        row = self.deck.db.get('profiles', self.ids['glm'])
+        self.assertEqual(self.deck.profiles()[self.ids['glm']]['nodes'], 4)
+        self.deck.db.put('profiles', self.ids['glm'], {**row, 'artifactId': 'download'})
+        self.assertEqual(self.deck.profiles()[self.ids['glm']]['nodes'], 1)
+        for wrong in ('4', True, 0, -2, 2.5, None):
+            self.deck.db.put('profiles', self.ids['glm'], {**row, 'profile': {**row['profile'], 'nodes': wrong}})
+            self.assertEqual(self.deck.profiles()[self.ids['glm']]['nodes'], 1, wrong)
+
+    def test_words_for_where_a_model_runs(self):
+        self.assertEqual([m['id'] for m in s.FLEET.sparks], ['head', 'worker', 'spark-3', 'spark-4'])
+        self.assertEqual([s.FLEET.place({'nodes': n}) for n in (1, 2, 3, 4)], ['DGX Spark 1', 'DGX Spark pair', '3 DGX Sparks', '4 DGX Sparks'])
+
+
+class MakeRoomTests(unittest.TestCase):
+    def models(self, *rows):
+        return [{'id': ident, 'active': active, 'estimatedGiB': gib} for ident, active, gib, _ in rows], {ident: machines for ident, _, _, machines in rows}
+
+    def room(self, short, *rows):
+        return make_room(short, *self.models(*rows))
+
+    def test_fewest_then_idle_then_least_freed(self):
+        both = ['one', 'two']
+        self.assertEqual(self.room({'one': 40, 'two': 40}, ('a', 0, 50, ['one']), ('b', 0, 50, ['two']), ('c', 3, 60, both)), ['c'])
+        self.assertEqual(self.room({'one': 40}, ('a', 1, 40, ['one']), ('b', 0, 90, ['one']), ('c', 0, 80, both)), ['b'])
+        self.assertEqual(self.room({'one': 60, 'two': 20}, ('a', 0, 30, ['one']), ('b', 0, 30, both), ('c', 0, 45, ['one'])), ['a', 'b'])
+        self.assertEqual(self.room({'one': 60}, ('a', 0, 20, ['one']), ('b', 0, 30, ['one'])), [])
+
+    def test_a_crowded_machine_is_answered_at_once(self):
+        started = time.monotonic()
+        rows = [(f'm{i:02}', 0, 10, ['one']) for i in range(40)]
+        self.assertEqual(len(self.room({'one': 195}, *rows)), 20)
+        self.assertLess(time.monotonic() - started, 2)
+
+
 class ReserveTests(unittest.TestCase):
     def test_a_catalog_model_may_name_its_own_reserve(self):
         catalog = {'glm': {'memoryReserveGiB': 1.0}}
@@ -623,6 +1394,7 @@ class ExclusiveStandaloneLoadTests(unittest.IsolatedAsyncioTestCase):
         def upstream(req):
             if req.url.host == '192.0.2.21' and req.url.path.endswith('/v1/models'): return httpx.Response(200, json={'data': [{'id': MAC_MODEL}]})
             if req.url.path == '/running': return httpx.Response(200, json={'running': []})
+            if req.url.path == '/v1/chat/completions': return httpx.Response(200, json={'choices': []})
             raise AssertionError(str(req.url))
         s.RT.http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
 
